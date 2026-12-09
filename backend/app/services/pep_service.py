@@ -109,6 +109,12 @@ def create_prontuario(
         if peso_consulta_kg is not None and peso_consulta_kg > 0:
             conn.execute("UPDATE pets SET peso_kg = ? WHERE id = ?", (peso_consulta_kg, pet_id))
 
+        if agendamento_id and payload.get("concluir_agendamento", True):
+            conn.execute(
+                "UPDATE agendamentos SET status = 'concluido' WHERE id = ?",
+                (int(agendamento_id),),
+            )
+
         conn.execute(
             """
             UPDATE onboarding_progresso

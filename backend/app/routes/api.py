@@ -91,6 +91,12 @@ def post_pet():
     return jsonify(created), 201
 
 
+@api_bp.put("/api/pets/<int:pet_id>")
+def put_pet(pet_id: int):
+    updated = tutores_service.update_pet(pet_id, _json_payload(), db_path=_db_path())
+    return jsonify(updated)
+
+
 # --- US02: Agenda Inteligente (RF02 / EAP 1.3) ---
 @api_bp.get("/api/veterinarios")
 def get_veterinarios():
@@ -166,6 +172,11 @@ def get_estoque():
 def post_estoque():
     created = estoque_service.create_estoque_item(_json_payload(), db_path=_db_path())
     return jsonify(created), 201
+
+
+@api_bp.get("/api/estoque/<int:item_id>/movimentacoes")
+def get_estoque_movimentacoes(item_id: int):
+    return jsonify(estoque_service.list_movimentacoes_by_item(item_id, db_path=_db_path()))
 
 
 @api_bp.post("/api/estoque/<int:item_id>/movimentacoes")

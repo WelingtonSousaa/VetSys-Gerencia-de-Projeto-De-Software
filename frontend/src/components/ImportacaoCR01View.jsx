@@ -1,13 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Download, FileUp, ShieldAlert, UploadCloud } from 'lucide-react';
+import { CheckCircle2, Download, FileSpreadsheet, ShieldAlert, UploadCloud } from 'lucide-react';
 import { api } from '../api';
 
-export default function ImportacaoCR01View({ onDataChanged }) {
+export default function ImportacaoCR01View({ onDataChanged, onToast }) {
   const [csvText, setCsvText] = useState('');
   const [fileName, setFileName] = useState('modelo_vetsys_cr01.csv');
   const [preview, setPreview] = useState(null);
   const [historico, setHistorico] = useState([]);
-  const [feedback, setFeedback] = useState({ type: '', text: '' });
 
   const loadHistorico = () => {
     api.importacaoHistorico().then(setHistorico).catch(() => {});
@@ -33,113 +32,112 @@ export default function ImportacaoCR01View({ onDataChanged }) {
     try {
       const res = await api.importacaoPreview(csvText);
       setPreview(res);
-      setFeedback({
-        type: res.pode_importar ? 'success' : 'error',
-        text: res.pode_importar
-          ? `Preview aprovado: ${res.validas} registro(s) prontos para migração segura.`
-          : `Foram detectados ${res.com_erro} erro(s). A confirmação aplicará rollback preventivo (R3).`,
-      });
+      onToast?.(
+        res.pode_importar
+          ? `Validação aprovada: ${res.validas} registro(s) prontos para importar.`
+          : `Foram encontrados ${res.com_erro} erro(s) na planilha.`,
+        res.pode_importar ? 'success' : 'error'
+      );
     } catch (err) {
-      setFeedback({ type: 'error', text: err.message });
+      onToast?.(err.message, 'error');
     }
   };
 
   const handleConfirm = async () => {
     try {
       const res = await api.importacaoConfirmar(csvText, fileName);
-      setFeedback({
-        type: 'success',
-        text: `Migração CR-01 concluída! ${res.importados} registros importados com integridade transacional.`,
-      });
+      onToast?.(`${res.importados} registros importados com segurança!`, 'success');
       setPreview(null);
       loadHistorico();
       onDataChanged?.();
     } catch (err) {
-      setFeedback({ type: 'error', text: err.message });
+      onToast?.(err.message, 'error');
       loadHistorico();
     }
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+    <div className="space-y-5">
+      {/* Cabeçalho com passos visuais */}
+      <div className="bg-white p-5 rounded-xl border border-[#E4DFD5] flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <span className="text-xs font-semibold text-amber-800 bg-amber-100 px-2.5 py-1 rounded-full">
-            Change Request CR-01 · Controle Integrado de Mudanças · Mitigação R1 & R3
-          </span>
-          <h2 className="text-2xl font-bold text-slate-900 mt-2">Importação Assistida de Prontuários Legados (CSV)</h2>
-          <p className="text-sm text-slate-600">
-            Elimina a transição "Big Bang" (R1) e garante migração com validação prévia e rollback atômico (R3).
+          <h2 className="font-bold text-base text-[#1F2933]">
+            Importar fichas de clientes e pets via planilha (CSV)
+          </h2>
+          <p className="text-xs text-[#616E7C] mt-0.5">
+            Valide os dados antes de gravar. Se houver qualquer erro, nenhum dado parcial é salvo no banco.
           </p>
         </div>
+
         <a
           href="/api/importacao/modelo"
           download="modelo_vetsys_cr01.csv"
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#FAF8F4] border border-[#E4DFD5] text-xs font-semibold text-[#3E4C59] hover:bg-[#EFECE6] shrink-0"
         >
-          <Download className="w-4 h-4" /> Baixar Modelo CSV
+          <Download className="w-4 h-4" /> Baixar planilha modelo
         </a>
       </div>
 
-      {feedback.text && (
-        <div
-          className={`p-3.5 rounded-xl text-sm border ${
-            feedback.type === 'error'
-              ? 'bg-rose-50 border-rose-200 text-rose-800'
-              : 'bg-emerald-50 border-emerald-200 text-emerald-800'
-          }`}
-        >
-          {feedback.text}
-        </div>
-      )}
-
-      {/* Editor / Upload CSV */}
-      <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+      {/* Área de carregamento e validação */}
+      <div className="bg-white p-5 rounded-xl border border-[#E4DFD5] space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="font-bold text-slate-900 flex items-center gap-2">
-            <FileUp className="w-4 h-4 text-amber-600" /> Conteúdo do Lote CSV ({fileName})
-          </h3>
-          <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700">
-            <UploadCloud className="w-4 h-4" /> Carregar arquivo .csv
-            <input type="file" accept=".csv,text/csv" className="hidden" onChange={(e) => handleFileLoad(e.target.files?.[0])} />
+          <div className="flex items-center gap-2 text-sm font-semibold text-[#1F2933]">
+            <FileSpreadsheet className="w-4 h-4 text-[#0F4C5C]" />
+            <span>{fileName}</span>
+          </div>
+          <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D8D2C7] text-xs font-semibold text-[#3E4C59] hover:bg-[#FAF8F4]">
+            <UploadCloud className="w-4 h-4 text-[#0F4C5C]" /> Escolher arquivo .csv
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              className="hidden"
+              onChange={(e) => handleFileLoad(e.target.files?.[0])}
+            />
           </label>
         </div>
 
         <textarea
           rows={6}
           value={csvText}
-          onChange={(e) => setCsvText(e.target.value)}
-          className="w-full p-3 rounded-xl border border-slate-300 font-mono text-xs bg-slate-50"
+          onChange={(e) => {
+            setCsvText(e.target.value);
+            setPreview(null);
+          }}
+          className="w-full p-3.5 rounded-lg border border-[#D8D2C7] font-mono text-xs bg-[#FAF8F4] text-[#1F2933]"
         />
 
-        <div className="flex flex-wrap gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
             onClick={handlePreview}
-            className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold"
+            className="px-4 py-2 rounded-lg bg-[#FAF8F4] border border-[#0F4C5C] text-[#0F4C5C] hover:bg-[#E6F1F3] text-xs sm:text-sm font-semibold"
           >
-            1. Validar Preview (Sem Gravar)
+            1. Conferir prévia
           </button>
           <button
             type="button"
             onClick={handleConfirm}
-            className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold inline-flex items-center gap-1.5"
+            className="px-4 py-2 rounded-lg bg-[#0F4C5C] hover:bg-[#0A3743] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5"
           >
-            <CheckCircle2 className="w-4 h-4" /> 2. Confirmar Migração Atômica
+            <CheckCircle2 className="w-4 h-4" /> 2. Confirmar importação
           </button>
         </div>
       </div>
 
-      {/* Resultado do Preview */}
+      {/* Prévia */}
       {preview && (
-        <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-3">
-          <h3 className="font-bold text-slate-900">
-            Resultado da Validação: {preview.validas} válida(s) · {preview.com_erro} com erro
+        <section className="bg-white p-5 rounded-xl border border-[#E4DFD5] space-y-3">
+          <h3 className="font-bold text-sm text-[#1F2933]">
+            Prévia da planilha: {preview.validas} válida(s) · {preview.com_erro} erro(s)
           </h3>
+
           {preview.erros.length > 0 && (
             <div className="space-y-2">
               {preview.erros.map((err) => (
-                <div key={err.linha} className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-center gap-2">
+                <div
+                  key={err.linha}
+                  className="p-3 rounded-lg bg-[#FCEAEA] border border-[#F2C6C6] text-xs text-[#9B2C2C] flex items-center gap-2"
+                >
                   <ShieldAlert className="w-4 h-4 shrink-0" />
                   <span>
                     <strong>Linha {err.linha}:</strong> {err.erros.join(', ')}
@@ -148,58 +146,67 @@ export default function ImportacaoCR01View({ onDataChanged }) {
               ))}
             </div>
           )}
+
           {preview.preview_validas.length > 0 && (
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left">
-                <thead className="bg-slate-50 text-slate-500 uppercase">
+                <thead className="bg-[#FAF8F4] text-[#7B8794] uppercase border-b border-[#EFECE6]">
                   <tr>
                     <th className="px-3 py-2">Linha</th>
                     <th className="px-3 py-2">Tutor</th>
                     <th className="px-3 py-2">Pet</th>
-                    <th className="px-3 py-2">Ficha Legada</th>
+                    <th className="px-3 py-2">Ficha anterior</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-[#EFECE6]">
                   {preview.preview_validas.map((r) => (
                     <tr key={r.linha}>
-                      <td className="px-3 py-2">{r.linha}</td>
-                      <td className="px-3 py-2 font-medium">{r.tutor_nome} ({r.tutor_email})</td>
-                      <td className="px-3 py-2">{r.pet_nome} · {r.pet_especie}</td>
-                      <td className="px-3 py-2">{r.ficha_legada_ref}</td>
+                      <td className="px-3 py-2 tabular-nums">{r.linha}</td>
+                      <td className="px-3 py-2 font-medium text-[#1F2933]">
+                        {r.tutor_nome} ({r.tutor_email})
+                      </td>
+                      <td className="px-3 py-2">
+                        {r.pet_nome} · {r.pet_especie}
+                      </td>
+                      <td className="px-3 py-2 text-[#616E7C]">{r.ficha_legada_ref}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
           )}
-        </div>
+        </section>
       )}
 
-      {/* Auditoria */}
-      <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-3">
-        <h3 className="font-bold text-slate-900">Auditoria de Migrações (CR-01 / R3)</h3>
+      {/* Histórico */}
+      <section className="bg-white rounded-xl border border-[#E4DFD5] overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-[#EFECE6]">
+          <h3 className="font-bold text-sm text-[#1F2933]">Histórico de importações</h3>
+        </div>
         {historico.length === 0 ? (
-          <p className="text-sm text-slate-400">Nenhuma tentativa de migração registrada ainda.</p>
+          <p className="p-5 text-sm text-[#7B8794]">Nenhuma importação realizada ainda.</p>
         ) : (
-          <div className="space-y-2">
+          <div className="divide-y divide-[#EFECE6]">
             {historico.map((h) => (
-              <div key={h.id} className="p-3 rounded-xl border border-slate-200 flex items-center justify-between text-xs">
+              <div key={h.id} className="px-5 py-3 flex items-center justify-between gap-2 text-xs">
                 <div>
-                  <p className="font-semibold text-slate-900">{h.arquivo_nome}</p>
-                  <p className="text-slate-600">{h.detalhes}</p>
+                  <p className="font-semibold text-[#1F2933]">{h.arquivo_nome}</p>
+                  <p className="text-[#616E7C]">{h.detalhes}</p>
                 </div>
                 <span
-                  className={`px-2.5 py-1 rounded-full font-bold ${
-                    h.status === 'CONCLUIDA' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
+                  className={`px-2.5 py-1 rounded-md font-semibold ${
+                    h.status === 'CONCLUIDA'
+                      ? 'bg-[#E7F3EC] text-[#2D6A4F]'
+                      : 'bg-[#FCEAEA] text-[#9B2C2C]'
                   }`}
                 >
-                  {h.status}
+                  {h.status === 'CONCLUIDA' ? 'Concluída' : 'Cancelada (Rollback)'}
                 </span>
               </div>
             ))}
           </div>
         )}
-      </div>
+      </section>
     </div>
   );
 }

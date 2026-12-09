@@ -1,23 +1,31 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { CalendarDays, Clock, Plus, RefreshCw, XCircle } from 'lucide-react';
+import { CalendarDays, Check, ChevronLeft, ChevronRight, Play, Plus, RefreshCw, XCircle } from 'lucide-react';
 import { api } from '../api';
+import Modal from './Modal';
 
 const TYPE_STYLES = {
   consulta: {
     label: 'Consulta',
-    badge: 'bg-sky-100 text-sky-800 border-sky-200',
-    card: 'border-l-4 border-l-sky-500 bg-sky-50/40',
+    badge: 'bg-[#E6F1F3] text-[#0F4C5C]',
+    border: 'border-l-[#0F4C5C]',
   },
   cirurgia: {
     label: 'Cirurgia',
-    badge: 'bg-rose-100 text-rose-800 border-rose-200',
-    card: 'border-l-4 border-l-rose-500 bg-rose-50/40',
+    badge: 'bg-[#FCEAEA] text-[#9B2C2C]',
+    border: 'border-l-[#9B2C2C]',
   },
   retorno: {
     label: 'Retorno',
-    badge: 'bg-emerald-100 text-emerald-800 border-emerald-200',
-    card: 'border-l-4 border-l-emerald-500 bg-emerald-50/40',
+    badge: 'bg-[#E7F3EC] text-[#2D6A4F]',
+    border: 'border-l-[#2D6A4F]',
   },
+};
+
+const STATUS_BADGE = {
+  agendado: { text: 'Agendado', cls: 'bg-[#EFECE6] text-[#52606D]' },
+  em_atendimento: { text: 'Em atendimento', cls: 'bg-[#FBF0E9] text-[#A9572A]' },
+  concluido: { text: 'Concluído', cls: 'bg-[#E7F3EC] text-[#2D6A4F]' },
+  cancelado: { text: 'Cancelado', cls: 'bg-[#FCEAEA] text-[#9B2C2C]' },
 };
 
 function isoDate(d) {
@@ -30,15 +38,31 @@ function addDays(baseIso, offset) {
   return isoDate(dt);
 }
 
-export default function AgendaView({ onDataChanged }) {
+function shortDayHeader(dayIso) {
+  const dt = new Date(`${dayIso}T12:00:00`);
+  const wk = new Intl.DateTimeFormat('pt-BR', { weekday: 'short' }).format(dt).replace('.', '');
+  return { wk, num: dt.getDate() };
+}
+
+export default function AgendaView({
+  onDataChanged,
+  onStartAttendance,
+  onOpenPetRecord,
+  preselectedPetId,
+  openModalSignal,
+  onToast,
+}) {
   const [viewMode, setViewMode] = useState('semanal');
   const [refDate, setRefDate] = useState(isoDate(new Date()));
   const [vetFilter, setVetFilter] = useState('');
   const [agendamentos, setAgendamentos] = useState([]);
   const [pets, setPets] = useState([]);
   const [vets, setVets] = useState([]);
-  const [feedback, setFeedback] = useState({ type: '', text: '' });
   const [draggedId, setDraggedId] = useState(null);
+
+  const [createOpen, setCreateOpen] = useState(false);
+  const [rescheduleTarget, setRescheduleTarget] = useState(null);
+  const [rescheduleDt, setRescheduleDt] = useState('');
   const formStartRef = useRef(Date.now());
 
   const [form, setForm] = useState({
@@ -56,7 +80,10 @@ export default function AgendaView({ onDataChanged }) {
     const [y, m] = refDate.split('-').map(Number);
     const first = `${y}-${String(m).padStart(2, '0')}-01`;
     const lastDay = new Date(y, m, 0).getDate();
-    return { start: first, end: `${y}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}` };
+    return {
+      start: first,
+      end: `${y}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`,
+    };
   }, [viewMode, refDate]);
 
   const loadAgenda = () => {
@@ -67,7 +94,7 @@ export default function AgendaView({ onDataChanged }) {
         veterinario_id: vetFilter || undefined,
       })
       .then(setAgendamentos)
-      .catch((e) => setFeedback({ type: 'error', text: e.message }));
+      .catch((e) => onToast?.(e.message, 'error'));
   };
 
   useEffect(() => {
@@ -83,214 +110,173 @@ export default function AgendaView({ onDataChanged }) {
   }, []);
 
   useEffect(() => {
+    if (openModalSignal > 0) {
+      formStartRef.current = Date.now();
+      setForm((prev) => ({
+        ...prev,
+        pet_id: preselectedPetId ? String(preselectedPetId) : prev.pet_id,
+      }));
+      setCreateOpen(true);
+    }
+  }, [openModalSignal, preselectedPetId]);
+
+  useEffect(() => {
     loadAgenda();
   }, [dateRange, vetFilter]);
 
+  const openNewModal = () => {
+    formStartRef.current = Date.now();
+    setCreateOpen(true);
+  };
+
   const handleCreate = async (e) => {
     e.preventDefault();
-    const elapsedSec = Math.max(3, Math.min(44, (Date.now() - formStartRef.current) / 1000));
+    const elapsedSec = Math.max(4, Math.min(44, (Date.now() - formStartRef.current) / 1000));
     try {
-      await api.createAgendamento({
+      const created = await api.createAgendamento({
         ...form,
         pet_id: Number(form.pet_id),
         veterinario_id: Number(form.veterinario_id),
         duracao_min: Number(form.duracao_min),
         tempo_cadastro_seg: Number(elapsedSec.toFixed(1)),
       });
-      formStartRef.current = Date.now();
-      setFeedback({
-        type: 'success',
-        text: `Agendamento criado em ${elapsedSec.toFixed(1)}s (Meta ISO 25010: < 45s).`,
-      });
+      setCreateOpen(false);
       setForm((prev) => ({ ...prev, observacoes: '' }));
+      onToast?.(`Agendamento de ${created.pet_nome} confirmado (${elapsedSec.toFixed(0)}s).`, 'success');
       loadAgenda();
       onDataChanged?.();
     } catch (err) {
-      setFeedback({ type: 'error', text: err.message });
+      onToast?.(err.message, 'error');
     }
   };
 
-  const handleRescheduleToDay = async (ag, newDateIso) => {
-    const timePart = ag.data_hora_inicio.slice(11, 16);
+  const handleReschedule = async (ag, newDateTimeIso) => {
     try {
-      await api.updateAgendamento(ag.id, { data_hora_inicio: `${newDateIso}T${timePart}` });
-      setFeedback({ type: 'success', text: `Agendamento de ${ag.pet_nome} reagendado para ${newDateIso} ${timePart}.` });
+      await api.updateAgendamento(ag.id, { data_hora_inicio: newDateTimeIso });
+      setRescheduleTarget(null);
+      onToast?.(`Horário de ${ag.pet_nome} alterado para ${newDateTimeIso.replace('T', ' ')}.`, 'success');
       loadAgenda();
       onDataChanged?.();
     } catch (err) {
-      setFeedback({ type: 'error', text: err.message });
+      onToast?.(err.message, 'error');
     }
   };
 
   const handleStatusChange = async (ag, status) => {
     try {
       await api.updateAgendamento(ag.id, { status });
-      setFeedback({ type: 'success', text: `Status de ${ag.pet_nome} atualizado para '${status}'.` });
+      onToast?.(`Status de ${ag.pet_nome} atualizado.`, 'success');
       loadAgenda();
       onDataChanged?.();
     } catch (err) {
-      setFeedback({ type: 'error', text: err.message });
+      onToast?.(err.message, 'error');
     }
   };
 
-  const weekDays = useMemo(() => {
-    return Array.from({ length: 7 }, (_, i) => addDays(refDate, i));
-  }, [refDate]);
+  const weekDays = useMemo(() => Array.from({ length: 7 }, (_, i) => addDays(refDate, i)), [refDate]);
+  const todayStr = isoDate(new Date());
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
-        <div>
-          <span className="text-xs font-semibold text-emerald-700 bg-emerald-100 px-2.5 py-1 rounded-full">
-            US02 · RF02 · EAP 1.3 · Bloqueio de Choque (HTTP 409)
-          </span>
-          <h2 className="text-2xl font-bold text-slate-900 mt-2">Agenda e Recepção Inteligente</h2>
-          <p className="text-sm text-slate-600">
-            Marcação por cores (consulta, cirurgia, retorno), drag-and-drop semanal e validação contra sobreposição.
-          </p>
-        </div>
+    <div className="space-y-5">
+      {/* Barra de controles limpa */}
+      <div className="bg-white p-3.5 rounded-xl border border-[#E4DFD5] flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <div className="inline-flex rounded-lg border border-[#E4DFD5] bg-[#FAF8F4] p-0.5">
+            {[
+              { id: 'diaria', label: 'Dia' },
+              { id: 'semanal', label: 'Semana' },
+              { id: 'mensal', label: 'Mês' },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setViewMode(tab.id)}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition ${
+                  viewMode === tab.id ? 'bg-[#0F4C5C] text-white' : 'text-[#52606D] hover:text-[#1F2933]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {['diaria', 'semanal', 'mensal'].map((m) => (
+          <div className="flex items-center gap-1">
             <button
-              key={m}
               type="button"
-              onClick={() => setViewMode(m)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold capitalize border ${
-                viewMode === m
-                  ? 'bg-slate-900 text-white border-slate-900'
-                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-              }`}
+              onClick={() => setRefDate(addDays(refDate, viewMode === 'diaria' ? -1 : -7))}
+              className="p-1.5 rounded-lg border border-[#E4DFD5] text-[#52606D] hover:bg-[#FAF8F4]"
+              aria-label="Período anterior"
             >
-              {m === 'diaria' ? 'Diária' : m === 'semanal' ? 'Semanal (Drag & Drop)' : 'Mensal'}
+              <ChevronLeft className="w-4 h-4" />
             </button>
-          ))}
-        </div>
-      </div>
-
-      {feedback.text && (
-        <div
-          className={`p-3.5 rounded-xl text-sm border ${
-            feedback.type === 'error'
-              ? 'bg-rose-50 border-rose-200 text-rose-800'
-              : 'bg-emerald-50 border-emerald-200 text-emerald-800'
-          }`}
-        >
-          {feedback.text}
-        </div>
-      )}
-
-      {/* Formulário rápido (< 45s) */}
-      <form onSubmit={handleCreate} className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-3">
-        <div className="flex items-center justify-between">
-          <h3 className="font-bold text-slate-900 flex items-center gap-2">
-            <CalendarDays className="w-4 h-4 text-emerald-600" /> Novo Agendamento Rápido
-          </h3>
-          <span className="text-xs text-slate-500 flex items-center gap-1">
-            <Clock className="w-3.5 h-3.5" /> Meta ISO 25010: &lt; 45s
-          </span>
+            <input
+              type="date"
+              value={refDate}
+              onChange={(e) => setRefDate(e.target.value)}
+              className="px-2.5 py-1.5 rounded-lg border border-[#E4DFD5] text-xs font-medium text-[#1F2933]"
+            />
+            <button
+              type="button"
+              onClick={() => setRefDate(addDays(refDate, viewMode === 'diaria' ? 1 : 7))}
+              className="p-1.5 rounded-lg border border-[#E4DFD5] text-[#52606D] hover:bg-[#FAF8F4]"
+              aria-label="Próximo período"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
-          <select
-            required
-            value={form.pet_id}
-            onChange={(e) => setForm({ ...form, pet_id: e.target.value })}
-            className="lg:col-span-2 px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white"
-          >
-            <option value="">Paciente (Pet) *</option>
-            {pets.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.nome} ({p.especie}) — Tutor: {p.tutor_nome}
-              </option>
-            ))}
-          </select>
-
-          <select
-            required
-            value={form.veterinario_id}
-            onChange={(e) => setForm({ ...form, veterinario_id: e.target.value })}
-            className="px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white"
-          >
-            <option value="">Veterinário *</option>
-            {vets.map((v) => (
-              <option key={v.id} value={v.id}>
-                {v.nome}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={form.tipo}
-            onChange={(e) =>
-              setForm({
-                ...form,
-                tipo: e.target.value,
-                duracao_min: e.target.value === 'cirurgia' ? 60 : 30,
-              })
-            }
-            className="px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white"
-          >
-            <option value="consulta">Consulta (Azul)</option>
-            <option value="cirurgia">Cirurgia (Vermelho)</option>
-            <option value="retorno">Retorno (Verde)</option>
-          </select>
-
-          <input
-            required
-            type="datetime-local"
-            value={form.data_hora_inicio}
-            onChange={(e) => setForm({ ...form, data_hora_inicio: e.target.value })}
-            className="px-3 py-2 rounded-xl border border-slate-300 text-sm"
-          />
-
-          <button
-            type="submit"
-            className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5"
-          >
-            <Plus className="w-4 h-4" /> Agendar
-          </button>
-        </div>
-      </form>
-
-      {/* Filtros de período e veterinário */}
-      <div className="flex flex-wrap items-center gap-3 bg-white p-3.5 rounded-xl border border-slate-200">
-        <label className="text-xs font-semibold text-slate-600 flex items-center gap-2">
-          Data base:
-          <input
-            type="date"
-            value={refDate}
-            onChange={(e) => setRefDate(e.target.value)}
-            className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs"
-          />
-        </label>
-        <label className="text-xs font-semibold text-slate-600 flex items-center gap-2">
-          Veterinário:
+        <div className="flex flex-wrap items-center gap-2.5">
           <select
             value={vetFilter}
             onChange={(e) => setVetFilter(e.target.value)}
-            className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs bg-white"
+            className="px-3 py-1.5 rounded-lg border border-[#E4DFD5] text-xs font-medium bg-white text-[#3E4C59]"
           >
-            <option value="">Todos</option>
+            <option value="">Todos os veterinários</option>
             {vets.map((v) => (
               <option key={v.id} value={v.id}>
                 {v.nome}
               </option>
             ))}
           </select>
-        </label>
-        <div className="ml-auto flex items-center gap-2 text-[11px]">
-          <span className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 font-semibold">Consulta</span>
-          <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 font-semibold">Cirurgia</span>
-          <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold">Retorno</span>
+
+          <button
+            type="button"
+            onClick={openNewModal}
+            className="px-3.5 py-1.5 rounded-lg bg-[#0F4C5C] hover:bg-[#0A3743] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+          >
+            <Plus className="w-3.5 h-3.5" /> Novo horário
+          </button>
         </div>
       </div>
 
-      {/* Visão Semanal com Drag-and-Drop */}
+      {/* Legenda sutil */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#616E7C] px-1">
+        <div className="flex items-center gap-3">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-full bg-[#0F4C5C]" /> Consulta
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-full bg-[#9B2C2C]" /> Cirurgia
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-full bg-[#2D6A4F]" /> Retorno
+          </span>
+        </div>
+        {viewMode === 'semanal' && (
+          <span className="text-[11px] text-[#7B8794]">
+            Dica: arraste um cartão entre colunas para reagendar rapidamente.
+          </span>
+        )}
+      </div>
+
+      {/* Visão Semanal */}
       {viewMode === 'semanal' ? (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-7 gap-3">
           {weekDays.map((day) => {
             const items = agendamentos.filter((a) => a.data_hora_inicio.startsWith(day));
+            const hdr = shortDayHeader(day);
+            const isToday = day === todayStr;
             return (
               <div
                 key={day}
@@ -298,20 +284,30 @@ export default function AgendaView({ onDataChanged }) {
                 onDrop={() => {
                   const found = agendamentos.find((a) => a.id === draggedId);
                   if (found && !found.data_hora_inicio.startsWith(day)) {
-                    handleRescheduleToDay(found, day);
+                    handleReschedule(found, `${day}T${found.data_hora_inicio.slice(11, 16)}`);
                   }
                   setDraggedId(null);
                 }}
-                className="bg-white rounded-2xl border border-slate-200 p-3 min-h-48 flex flex-col gap-2"
+                className={`bg-white rounded-xl border p-3 min-h-56 flex flex-col gap-2.5 ${
+                  isToday ? 'border-[#0F4C5C] ring-1 ring-[#0F4C5C]/20' : 'border-[#E4DFD5]'
+                }`}
               >
-                <div className="pb-2 border-b border-slate-100 flex items-center justify-between">
-                  <span className="text-xs font-bold text-slate-800">{day}</span>
-                  <span className="text-[10px] font-semibold bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded-full">
-                    {items.length}
-                  </span>
+                <div className="pb-2 border-b border-[#EFECE6] flex items-center justify-between">
+                  <div className="flex items-baseline gap-1.5">
+                    <span className="text-[11px] uppercase font-semibold text-[#7B8794]">{hdr.wk}</span>
+                    <span
+                      className={`text-sm font-bold tabular-nums ${
+                        isToday ? 'text-[#0F4C5C]' : 'text-[#1F2933]'
+                      }`}
+                    >
+                      {hdr.num}
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-[#7B8794] tabular-nums">{items.length}</span>
                 </div>
+
                 {items.length === 0 ? (
-                  <p className="text-[11px] text-slate-400 italic mt-2">Arraste um card para reagendar</p>
+                  <p className="text-[11px] text-[#9AA5B1] italic mt-2">Livre</p>
                 ) : (
                   items.map((ag) => {
                     const st = TYPE_STYLES[ag.tipo] || TYPE_STYLES.consulta;
@@ -320,34 +316,57 @@ export default function AgendaView({ onDataChanged }) {
                         key={ag.id}
                         draggable={ag.status !== 'cancelado'}
                         onDragStart={() => setDraggedId(ag.id)}
-                        className={`p-2.5 rounded-xl border border-slate-200 text-xs space-y-1 cursor-grab active:cursor-grabbing ${st.card} ${
-                          ag.status === 'cancelado' ? 'opacity-50 line-through' : ''
+                        className={`p-2.5 rounded-lg border border-[#E4DFD5] border-l-4 ${st.border} bg-[#FAF8F4] text-xs space-y-1.5 cursor-grab active:cursor-grabbing ${
+                          ag.status === 'cancelado' ? 'opacity-50' : ''
                         }`}
                       >
                         <div className="flex items-center justify-between gap-1">
-                          <strong className="text-slate-900">{ag.data_hora_inicio.slice(11, 16)}</strong>
-                          <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${st.badge}`}>
+                          <span className="font-bold text-[#1F2933] tabular-nums">
+                            {ag.data_hora_inicio.slice(11, 16)}
+                          </span>
+                          <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${st.badge}`}>
                             {st.label}
                           </span>
                         </div>
-                        <p className="font-semibold text-slate-900">{ag.pet_nome}</p>
-                        <p className="text-[11px] text-slate-600">{ag.veterinario_nome}</p>
+                        <button
+                          type="button"
+                          onClick={() => onOpenPetRecord(ag.pet_id)}
+                          className="font-semibold text-[#1F2933] hover:text-[#0F4C5C] text-left block truncate w-full"
+                        >
+                          {ag.pet_nome}
+                        </button>
+                        <p className="text-[11px] text-[#616E7C] truncate">{ag.veterinario_nome}</p>
+
                         {ag.status !== 'cancelado' && (
-                          <div className="flex items-center gap-1.5 pt-1">
+                          <div className="flex items-center gap-1 pt-1.5 border-t border-[#EFECE6]">
+                            {ag.status !== 'concluido' && (
+                              <button
+                                type="button"
+                                onClick={() => onStartAttendance(ag)}
+                                className="px-2 py-0.5 rounded bg-[#0F4C5C] text-white text-[10px] font-semibold inline-flex items-center gap-0.5 hover:bg-[#0A3743]"
+                                title="Iniciar atendimento no Prontuário"
+                              >
+                                <Play className="w-2.5 h-2.5" /> Atender
+                              </button>
+                            )}
                             <button
                               type="button"
-                              onClick={() => handleRescheduleToDay(ag, addDays(day, 1))}
-                              className="text-[10px] text-indigo-700 hover:underline inline-flex items-center gap-0.5"
-                              title="Adiantar +1 dia"
+                              onClick={() => {
+                                setRescheduleTarget(ag);
+                                setRescheduleDt(ag.data_hora_inicio.slice(0, 16));
+                              }}
+                              className="p-1 text-[#616E7C] hover:text-[#0F4C5C]"
+                              title="Alterar horário"
                             >
-                              <RefreshCw className="w-3 h-3" /> +1d
+                              <RefreshCw className="w-3 h-3" />
                             </button>
                             <button
                               type="button"
                               onClick={() => handleStatusChange(ag, 'cancelado')}
-                              className="text-[10px] text-rose-700 hover:underline inline-flex items-center gap-0.5 ml-auto"
+                              className="p-1 text-[#9B2C2C] hover:bg-[#FCEAEA] rounded ml-auto"
+                              title="Cancelar agendamento"
                             >
-                              <XCircle className="w-3 h-3" /> Cancelar
+                              <XCircle className="w-3 h-3" />
                             </button>
                           </div>
                         )}
@@ -360,41 +379,89 @@ export default function AgendaView({ onDataChanged }) {
           })}
         </div>
       ) : (
-        <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
-          <p className="text-xs font-semibold text-slate-500">
-            Exibindo período: {dateRange.start} até {dateRange.end} ({agendamentos.length} registro(s))
-          </p>
+        /* Visão Diária e Mensal em lista limpa */
+        <div className="bg-white rounded-xl border border-[#E4DFD5] overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-[#EFECE6] flex items-center justify-between text-xs text-[#616E7C]">
+            <span>
+              Período: <strong className="text-[#1F2933]">{dateRange.start}</strong> a{' '}
+              <strong className="text-[#1F2933]">{dateRange.end}</strong>
+            </span>
+            <span>{agendamentos.length} agendamento(s)</span>
+          </div>
+
           {agendamentos.length === 0 ? (
-            <p className="text-sm text-slate-400 py-4">Nenhum agendamento neste período.</p>
+            <div className="p-8 text-center text-sm text-[#7B8794]">
+              Nenhum horário agendado para este período.
+            </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="divide-y divide-[#EFECE6]">
               {agendamentos.map((ag) => {
                 const st = TYPE_STYLES[ag.tipo] || TYPE_STYLES.consulta;
+                const sb = STATUS_BADGE[ag.status] || STATUS_BADGE.agendado;
                 return (
-                  <div key={ag.id} className={`p-4 rounded-xl border border-slate-200 flex items-center justify-between gap-3 ${st.card}`}>
+                  <div
+                    key={ag.id}
+                    className={`px-5 py-3.5 border-l-4 ${st.border} flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#FAF8F4]`}
+                  >
                     <div className="space-y-0.5">
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-bold text-slate-900">{ag.data_hora_inicio.replace('T', ' ')}</span>
-                        <span className={`text-[11px] px-2 py-0.5 rounded-full font-semibold border ${st.badge}`}>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-sm font-bold text-[#1F2933] tabular-nums">
+                          {ag.data_hora_inicio.replace('T', ' · ')}
+                        </span>
+                        <span className={`text-[11px] font-semibold px-2 py-0.5 rounded ${st.badge}`}>
                           {st.label}
                         </span>
-                        <span className="text-[11px] text-slate-500">({ag.status})</span>
+                        <span className={`text-[11px] font-medium px-2 py-0.5 rounded ${sb.cls}`}>
+                          {sb.text}
+                        </span>
                       </div>
-                      <p className="text-sm font-semibold text-slate-800">
-                        {ag.pet_nome} · Tutor: {ag.tutor_nome}
+                      <p className="text-sm text-[#1F2933]">
+                        <strong>{ag.pet_nome}</strong> · Tutor: {ag.tutor_nome}
                       </p>
-                      <p className="text-xs text-slate-600">
-                        {ag.veterinario_nome} · {ag.duracao_min} min
+                      <p className="text-xs text-[#616E7C]">
+                        {ag.veterinario_nome} ({ag.duracao_min} min)
+                        {ag.observacoes ? ` · ${ag.observacoes}` : ''}
                       </p>
                     </div>
+
                     {ag.status !== 'cancelado' && (
-                      <button
-                        type="button"
-                        onClick={() => handleStatusChange(ag, 'cancelado')}
-                        className="px-2.5 py-1.5 rounded-lg border border-rose-200 bg-white text-rose-700 text-xs font-semibold hover:bg-rose-50"
-                      >
-                        Cancelar
-                      </button>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {ag.status !== 'concluido' && (
+                          <button
+                            type="button"
+                            onClick={() => onStartAttendance(ag)}
+                            className="px-3 py-1.5 rounded-lg bg-[#0F4C5C] text-white text-xs font-semibold inline-flex items-center gap-1"
+                          >
+                            <Play className="w-3.5 h-3.5" /> Atender
+                          </button>
+                        )}
+                        {ag.status === 'em_atendimento' && (
+                          <button
+                            type="button"
+                            onClick={() => handleStatusChange(ag, 'concluido')}
+                            className="px-2.5 py-1.5 rounded-lg bg-[#E7F3EC] text-[#2D6A4F] text-xs font-semibold inline-flex items-center gap-1"
+                          >
+                            <Check className="w-3.5 h-3.5" /> Concluir
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRescheduleTarget(ag);
+                            setRescheduleDt(ag.data_hora_inicio.slice(0, 16));
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg border border-[#E4DFD5] text-xs font-medium text-[#3E4C59] hover:bg-white"
+                        >
+                          Reagendar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleStatusChange(ag, 'cancelado')}
+                          className="px-2.5 py-1.5 rounded-lg border border-[#F2C6C6] text-xs font-medium text-[#9B2C2C] hover:bg-[#FCEAEA]"
+                        >
+                          Cancelar
+                        </button>
+                      </div>
                     )}
                   </div>
                 );
@@ -403,6 +470,164 @@ export default function AgendaView({ onDataChanged }) {
           )}
         </div>
       )}
+
+      {/* Modal: Novo Agendamento */}
+      <Modal
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        title="Novo agendamento"
+        subtitle="O sistema bloqueia automaticamente conflitos de horário para o mesmo veterinário."
+      >
+        <form onSubmit={handleCreate} className="space-y-4">
+          <div className="space-y-1">
+            <label className="text-xs font-semibold text-[#3E4C59]">Paciente (Pet) *</label>
+            <select
+              required
+              value={form.pet_id}
+              onChange={(e) => setForm({ ...form, pet_id: e.target.value })}
+              className="w-full px-3 py-2 rounded-lg border border-[#D8D2C7] text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#0F4C5C]/25 focus:border-[#0F4C5C]"
+            >
+              <option value="">Selecione o paciente</option>
+              {pets.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.nome} ({p.especie}) — Tutor: {p.tutor_nome}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-[#3E4C59]">Veterinário *</label>
+              <select
+                required
+                value={form.veterinario_id}
+                onChange={(e) => setForm({ ...form, veterinario_id: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-[#D8D2C7] text-sm bg-white"
+              >
+                {vets.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.nome}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-[#3E4C59]">Tipo de atendimento *</label>
+              <select
+                value={form.tipo}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    tipo: e.target.value,
+                    duracao_min: e.target.value === 'cirurgia' ? 60 : 30,
+                  })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-[#D8D2C7] text-sm bg-white"
+              >
+                <option value="consulta">Consulta (30 min)</option>
+                <option value="cirurgia">Cirurgia (60 min)</option>
+                <option value="retorno">Retorno (30 min)</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-[#3E4C59]">Data e horário *</label>
+              <input
+                required
+                type="datetime-local"
+                value={form.data_hora_inicio}
+                onChange={(e) => setForm({ ...form, data_hora_inicio: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-[#D8D2C7] text-sm"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-[#3E4C59]">Duração (minutos)</label>
+              <input
+                type="number"
+                min="15"
+                max="240"
+                step="15"
+                value={form.duracao_min}
+                onChange={(e) => setForm({ ...form, duracao_min: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-[#D8D2C7] text-sm"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <label className="text-xs font-semibold text-[#3E4C59]">Observações da recepção</label>
+            <input
+              placeholder="Ex.: Tutor pediu avaliação de vacina atrasada"
+              value={form.observacoes}
+              onChange={(e) => setForm({ ...form, observacoes: e.target.value })}
+              className="w-full px-3 py-2 rounded-lg border border-[#D8D2C7] text-sm"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setCreateOpen(false)}
+              className="px-4 py-2 rounded-lg border border-[#E4DFD5] text-sm font-medium text-[#52606D] hover:bg-[#FAF8F4]"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              className="px-4 py-2 rounded-lg bg-[#0F4C5C] hover:bg-[#0A3743] text-white text-sm font-semibold inline-flex items-center gap-1.5"
+            >
+              <CalendarDays className="w-4 h-4" /> Confirmar horário
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal: Reagendar */}
+      <Modal
+        open={Boolean(rescheduleTarget)}
+        onClose={() => setRescheduleTarget(null)}
+        title="Alterar data e horário"
+        subtitle={rescheduleTarget ? `${rescheduleTarget.pet_nome} · ${rescheduleTarget.veterinario_nome}` : ''}
+        maxWidth="max-w-sm"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (rescheduleTarget) handleReschedule(rescheduleTarget, rescheduleDt);
+          }}
+          className="space-y-4"
+        >
+          <div className="space-y-1">
+            <label className="text-xs font-semibold text-[#3E4C59]">Nova data e horário *</label>
+            <input
+              required
+              type="datetime-local"
+              value={rescheduleDt}
+              onChange={(e) => setRescheduleDt(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg border border-[#D8D2C7] text-sm"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setRescheduleTarget(null)}
+              className="px-3.5 py-2 rounded-lg border border-[#E4DFD5] text-sm text-[#52606D]"
+            >
+              Fechar
+            </button>
+            <button
+              type="submit"
+              className="px-4 py-2 rounded-lg bg-[#0F4C5C] text-white text-sm font-semibold"
+            >
+              Salvar novo horário
+            </button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

@@ -202,3 +202,43 @@ def create_pet(payload: dict[str, Any], db_path: Path | str | None = None) -> di
             (pet_id,),
         ).fetchone()
     return dict(row)
+
+
+def update_pet(
+    pet_id: int, payload: dict[str, Any], db_path: Path | str | None = None
+) -> dict[str, Any]:
+    with db_session(db_path) as conn:
+        existing = conn.execute("SELECT * FROM pets WHERE id = ?", (pet_id,)).fetchone()
+        if not existing:
+            raise LookupError("Paciente (pet) não encontrado.")
+
+        nome = (payload.get("nome", existing["nome"]) or "").strip()
+        especie = (payload.get("especie", existing["especie"]) or "").strip()
+        raca = (payload.get("raca", existing["raca"]) or "SRD").strip()
+        idade_anos = float(payload.get("idade_anos", existing["idade_anos"]) or 0)
+        peso_kg = float(payload.get("peso_kg", existing["peso_kg"]) or 0)
+        alergias = (payload.get("alergias", existing["alergias"]) or "").strip()
+
+        if not nome or not especie:
+            raise ValidationError("Campos obrigatórios: nome e especie.")
+        if idade_anos < 0 or peso_kg < 0:
+            raise ValidationError("Idade e peso não podem ser negativos.")
+
+        conn.execute(
+            """
+            UPDATE pets
+            SET nome = ?, especie = ?, raca = ?, idade_anos = ?, peso_kg = ?, alergias = ?
+            WHERE id = ?
+            """,
+            (nome, especie, raca, idade_anos, peso_kg, alergias, pet_id),
+        )
+        row = conn.execute(
+            """
+            SELECT p.*, t.nome AS tutor_nome
+            FROM pets p JOIN tutores t ON t.id = p.tutor_id
+            WHERE p.id = ?
+            """,
+            (pet_id,),
+        ).fetchone()
+    return dict(row)
+

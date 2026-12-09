@@ -129,3 +129,23 @@ def movimentar_estoque(
         )
         updated = conn.execute("SELECT * FROM estoque_itens WHERE id = ?", (item_id,)).fetchone()
     return _compute_alerts(dict(updated))
+
+
+def list_movimentacoes_by_item(
+    item_id: int, db_path: Path | str | None = None
+) -> list[dict[str, Any]]:
+    with db_session(db_path) as conn:
+        item = conn.execute("SELECT id FROM estoque_itens WHERE id = ?", (item_id,)).fetchone()
+        if not item:
+            raise LookupError("Item de estoque não encontrado.")
+        rows = conn.execute(
+            """
+            SELECT * FROM estoque_movimentacoes
+            WHERE item_id = ?
+            ORDER BY criado_em DESC, id DESC
+            LIMIT 30
+            """,
+            (item_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+

@@ -35,6 +35,8 @@ export const api = {
   pets: () => request('/api/pets'),
   createPet: (body) =>
     request('/api/pets', { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(body) }),
+  updatePet: (id, body) =>
+    request(`/api/pets/${id}`, { method: 'PUT', headers: JSON_HEADERS, body: JSON.stringify(body) }),
 
   // US02
   veterinarios: () => request('/api/veterinarios'),
@@ -68,6 +70,7 @@ export const api = {
   estoque: () => request('/api/estoque'),
   createEstoque: (body) =>
     request('/api/estoque', { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(body) }),
+  estoqueMovimentacoes: (itemId) => request(`/api/estoque/${itemId}/movimentacoes`),
   movimentarEstoque: (itemId, body) =>
     request(`/api/estoque/${itemId}/movimentacoes`, {
       method: 'POST',

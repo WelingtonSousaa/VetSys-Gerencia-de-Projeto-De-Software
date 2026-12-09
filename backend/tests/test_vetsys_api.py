@@ -272,3 +272,46 @@ def test_cr01_importacao_preview_rollback_and_commit(client):
     logs = client.get("/api/importacao/historico").get_json()
     assert any(l["status"] == "ROLLBACK" for l in logs)
     assert any(l["status"] == "CONCLUIDA" for l in logs)
+
+
+def test_integrated_clinical_flow_pet_edit_pep_completes_appointment_and_stock_history(client):
+    # Editar pet existente
+    edited = client.put(
+        "/api/pets/1",
+        json={"peso_kg": 31.2, "alergias": "Sensibilidade a penicilina"},
+    )
+    assert edited.status_code == 200
+    assert edited.get_json()["peso_kg"] == 31.2
+
+    # Criar agendamento e concluir automaticamente ao registrar o prontuário vinculado
+    slot = (date.today() + timedelta(days=4)).isoformat() + "T10:00"
+    ag = client.post(
+        "/api/agendamentos",
+        json={"pet_id": 1, "veterinario_id": 1, "tipo": "consulta", "data_hora_inicio": slot},
+    ).get_json()
+    assert ag["status"] == "agendado"
+
+    pr = client.post(
+        "/api/pets/1/prontuarios",
+        json={
+            "veterinario_id": 1,
+            "agendamento_id": ag["id"],
+            "queixa_motivo": "Avaliação de pele",
+            "conduta_prescricao": "Hidratação tópica por 10 dias.",
+            "concluir_agendamento": True,
+        },
+    )
+    assert pr.status_code == 201
+    updated_ags = client.get("/api/agendamentos").get_json()
+    found = next(a for a in updated_ags if a["id"] == ag["id"])
+    assert found["status"] == "concluido"
+
+    # Movimentar estoque e consultar histórico do item
+    client.post(
+        "/api/estoque/1/movimentacoes",
+        json={"tipo": "saida", "quantidade": 1, "motivo": "Aplicação em consulta"},
+    )
+    movs = client.get("/api/estoque/1/movimentacoes")
+    assert movs.status_code == 200
+    assert len(movs.get_json()) >= 1
+

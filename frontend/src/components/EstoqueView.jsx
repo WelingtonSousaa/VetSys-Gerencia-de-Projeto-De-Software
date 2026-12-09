@@ -1,32 +1,38 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowDownCircle, ArrowUpCircle, Package, Plus } from 'lucide-react';
+import { ArrowDownCircle, ArrowUpCircle, History, Plus } from 'lucide-react';
 import { api } from '../api';
+import Modal from './Modal';
 
 const BADGE_MAP = {
-  VENCIDO: 'bg-rose-100 text-rose-800 border-rose-200',
-  VENCIMENTO_PROXIMO: 'bg-amber-100 text-amber-800 border-amber-200',
-  ESTOQUE_BAIXO: 'bg-orange-100 text-orange-800 border-orange-200',
+  VENCIDO: { label: 'Vencido', cls: 'bg-[#FCEAEA] text-[#9B2C2C]' },
+  VENCIMENTO_PROXIMO: { label: 'Vence em breve', cls: 'bg-[#FBF0E9] text-[#A9572A]' },
+  ESTOQUE_BAIXO: { label: 'Estoque baixo', cls: 'bg-[#FEF3C7] text-[#92400E]' },
 };
 
-export default function EstoqueView({ onDataChanged }) {
+const EMPTY_ITEM = {
+  nome: '',
+  categoria: 'Medicamento',
+  lote: '',
+  quantidade: 10,
+  estoque_minimo: 5,
+  unidade: 'cx',
+  data_validade: '',
+};
+
+export default function EstoqueView({ onDataChanged, onToast }) {
   const [data, setData] = useState({ itens: [], resumo: {} });
   const [filter, setFilter] = useState('todos');
-  const [feedback, setFeedback] = useState({ type: '', text: '' });
-  const [form, setForm] = useState({
-    nome: '',
-    categoria: 'Medicamento',
-    lote: '',
-    quantidade: 10,
-    estoque_minimo: 5,
-    unidade: 'cx',
-    data_validade: '',
-  });
+  const [createOpen, setCreateOpen] = useState(false);
+  const [form, setForm] = useState(EMPTY_ITEM);
+
+  const [historyItem, setHistoryItem] = useState(null);
+  const [movimentacoes, setMovimentacoes] = useState([]);
 
   const load = () => {
     api
       .estoque()
       .then(setData)
-      .catch((e) => setFeedback({ type: 'error', text: e.message }));
+      .catch((e) => onToast?.(e.message, 'error'));
   };
 
   useEffect(() => {
@@ -41,12 +47,13 @@ export default function EstoqueView({ onDataChanged }) {
         quantidade: Number(form.quantidade),
         estoque_minimo: Number(form.estoque_minimo),
       });
-      setForm({ nome: '', categoria: 'Medicamento', lote: '', quantidade: 10, estoque_minimo: 5, unidade: 'cx', data_validade: '' });
-      setFeedback({ type: 'success', text: 'Item cadastrado no estoque!' });
+      setForm(EMPTY_ITEM);
+      setCreateOpen(false);
+      onToast?.('Item adicionado à farmácia.', 'success');
       load();
       onDataChanged?.();
     } catch (err) {
-      setFeedback({ type: 'error', text: err.message });
+      onToast?.(err.message, 'error');
     }
   };
 
@@ -55,13 +62,27 @@ export default function EstoqueView({ onDataChanged }) {
       await api.movimentarEstoque(item.id, {
         tipo,
         quantidade: 1,
-        motivo: tipo === 'entrada' ? 'Reposição rápida' : 'Uso em atendimento clínico',
+        motivo: tipo === 'entrada' ? 'Reposição de estoque' : 'Uso em atendimento clínico',
       });
-      setFeedback({ type: 'success', text: `${tipo === 'entrada' ? 'Entrada' : 'Saída'} registrada para ${item.nome}.` });
+      onToast?.(
+        `${tipo === 'entrada' ? 'Entrada (+1)' : 'Saída (-1)'} registrada para ${item.nome}.`,
+        'success'
+      );
       load();
       onDataChanged?.();
     } catch (err) {
-      setFeedback({ type: 'error', text: err.message });
+      onToast?.(err.message, 'error');
+    }
+  };
+
+  const openHistory = async (item) => {
+    setHistoryItem(item);
+    try {
+      const list = await api.estoqueMovimentacoes(item.id);
+      setMovimentacoes(list);
+    } catch (err) {
+      setMovimentacoes([]);
+      onToast?.(err.message, 'error');
     }
   };
 
@@ -72,171 +93,125 @@ export default function EstoqueView({ onDataChanged }) {
   });
 
   return (
-    <div className="space-y-6">
-      <div>
-        <span className="text-xs font-semibold text-amber-700 bg-amber-100 px-2.5 py-1 rounded-full">
-          US04 · EAP 1.5 · Meta Business Case: ~0% Desperdício
-        </span>
-        <h2 className="text-2xl font-bold text-slate-900 mt-2">Gestão de Estoque e Alertas de Validade</h2>
-        <p className="text-sm text-slate-600">
-          Controle por lote, alertas automáticos para itens vencidos ou vencendo em ≤ 30 dias e reposição preventiva.
-        </p>
+    <div className="space-y-5">
+      {/* Barra superior */}
+      <div className="bg-white p-4 rounded-xl border border-[#E4DFD5] flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-1.5">
+          {[
+            { id: 'todos', label: `Todos (${data.resumo.total_itens || 0})` },
+            { id: 'alertas', label: 'Com alertas' },
+            { id: 'criticos', label: `Vencidos / Críticos (${data.resumo.vencidos || 0})` },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setFilter(tab.id)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                filter === tab.id
+                  ? 'bg-[#0F4C5C] text-white'
+                  : 'bg-[#FAF8F4] text-[#52606D] border border-[#E4DFD5] hover:bg-[#EFECE6]'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setCreateOpen(true)}
+          className="px-4 py-2 rounded-lg bg-[#0F4C5C] hover:bg-[#0A3743] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5"
+        >
+          <Plus className="w-4 h-4" /> Cadastrar item
+        </button>
       </div>
 
-      {feedback.text && (
-        <div
-          className={`p-3.5 rounded-xl text-sm border ${
-            feedback.type === 'error'
-              ? 'bg-rose-50 border-rose-200 text-rose-800'
-              : 'bg-emerald-50 border-emerald-200 text-emerald-800'
-          }`}
-        >
-          {feedback.text}
-        </div>
-      )}
-
-      {/* Formulário de Novo Insumo */}
-      <form onSubmit={handleCreate} className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-3">
-        <h3 className="font-bold text-slate-900 flex items-center gap-2">
-          <Package className="w-4 h-4 text-amber-600" /> Cadastrar Medicamento / Insumo
-        </h3>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3">
-          <input
-            required
-            placeholder="Nome do item *"
-            value={form.nome}
-            onChange={(e) => setForm({ ...form, nome: e.target.value })}
-            className="lg:col-span-2 px-3 py-2 rounded-xl border border-slate-300 text-sm"
-          />
-          <input
-            required
-            placeholder="Lote *"
-            value={form.lote}
-            onChange={(e) => setForm({ ...form, lote: e.target.value })}
-            className="px-3 py-2 rounded-xl border border-slate-300 text-sm"
-          />
-          <input
-            required
-            type="number"
-            min="0"
-            placeholder="Qtd *"
-            value={form.quantidade}
-            onChange={(e) => setForm({ ...form, quantidade: e.target.value })}
-            className="px-3 py-2 rounded-xl border border-slate-300 text-sm"
-          />
-          <input
-            required
-            type="number"
-            min="0"
-            placeholder="Mínimo"
-            value={form.estoque_minimo}
-            onChange={(e) => setForm({ ...form, estoque_minimo: e.target.value })}
-            className="px-3 py-2 rounded-xl border border-slate-300 text-sm"
-          />
-          <input
-            required
-            type="date"
-            value={form.data_validade}
-            onChange={(e) => setForm({ ...form, data_validade: e.target.value })}
-            className="px-3 py-2 rounded-xl border border-slate-300 text-sm"
-          />
-          <button
-            type="submit"
-            className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5"
-          >
-            <Plus className="w-4 h-4" /> Adicionar
-          </button>
-        </div>
-      </form>
-
-      {/* Filtros + Tabela */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-        <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex gap-2">
-            {[
-              { id: 'todos', label: `Todos (${data.resumo.total_itens || 0})` },
-              { id: 'alertas', label: 'Somente com Alertas' },
-              { id: 'criticos', label: `Críticos (${data.resumo.vencidos || 0} vencidos)` },
-            ].map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setFilter(tab.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
-                  filter === tab.id ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
+      {/* Tabela FEFO */}
+      <div className="bg-white rounded-xl border border-[#E4DFD5] overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm text-left">
-            <thead className="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-200">
+            <thead className="bg-[#FAF8F4] text-[11px] uppercase tracking-wider text-[#7B8794] border-b border-[#EFECE6]">
               <tr>
-                <th className="px-4 py-3">Item / Lote</th>
-                <th className="px-4 py-3">Saldo / Mín.</th>
-                <th className="px-4 py-3">Validade</th>
-                <th className="px-4 py-3">Alertas Automáticos</th>
-                <th className="px-4 py-3 text-right">Movimentação</th>
+                <th className="px-5 py-3">Medicamento / Lote</th>
+                <th className="px-5 py-3">Saldo</th>
+                <th className="px-5 py-3">Validade</th>
+                <th className="px-5 py-3">Situação</th>
+                <th className="px-5 py-3 text-right">Ações</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="divide-y divide-[#EFECE6]">
               {filteredItems.map((item) => (
-                <tr key={item.id} className="hover:bg-slate-50/80">
-                  <td className="px-4 py-3">
-                    <p className="font-semibold text-slate-900">{item.nome}</p>
-                    <p className="text-xs text-slate-500">
-                      {item.categoria} · {item.lote}
+                <tr key={item.id} className="hover:bg-[#FAF8F4]/70">
+                  <td className="px-5 py-3.5">
+                    <p className="font-semibold text-[#1F2933]">{item.nome}</p>
+                    <p className="text-xs text-[#616E7C]">
+                      {item.categoria} · Lote {item.lote}
                     </p>
                   </td>
-                  <td className="px-4 py-3 font-medium">
-                    {item.quantidade} {item.unidade}{' '}
-                    <span className="text-xs text-slate-400">(mín. {item.estoque_minimo})</span>
-                  </td>
-                  <td className="px-4 py-3 text-xs">
-                    <span className="font-semibold text-slate-800">{item.data_validade}</span>
-                    <span className="block text-slate-500">
-                      {item.dias_para_vencer < 0
-                        ? `Vencido há ${Math.abs(item.dias_para_vencer)} dia(s)`
-                        : `Vence em ${item.dias_para_vencer} dia(s)`}
+                  <td className="px-5 py-3.5 tabular-nums">
+                    <span className="font-semibold text-[#1F2933]">
+                      {item.quantidade} {item.unidade}
+                    </span>
+                    <span className="block text-[11px] text-[#7B8794]">
+                      Mínimo: {item.estoque_minimo}
                     </span>
                   </td>
-                  <td className="px-4 py-3">
-                    <div className="flex flex-wrap gap-1.5">
+                  <td className="px-5 py-3.5 text-xs tabular-nums">
+                    <span className="font-semibold text-[#1F2933]">{item.data_validade}</span>
+                    <span className="block text-[#616E7C]">
+                      {item.dias_para_vencer < 0
+                        ? `Vencido há ${Math.abs(item.dias_para_vencer)}d`
+                        : `Em ${item.dias_para_vencer} dia(s)`}
+                    </span>
+                  </td>
+                  <td className="px-5 py-3.5">
+                    <div className="flex flex-wrap gap-1">
                       {item.alertas.length === 0 ? (
-                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
-                          OK
+                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#E7F3EC] text-[#2D6A4F]">
+                          Regular
                         </span>
                       ) : (
-                        item.alertas.map((a) => (
-                          <span
-                            key={a}
-                            className={`text-[11px] font-semibold px-2 py-0.5 rounded-full border ${BADGE_MAP[a]}`}
-                          >
-                            {a.replace('_', ' ')}
-                          </span>
-                        ))
+                        item.alertas.map((a) => {
+                          const info = BADGE_MAP[a] || { label: a, cls: 'bg-[#EFECE6] text-[#3E4C59]' };
+                          return (
+                            <span
+                              key={a}
+                              className={`text-[11px] font-semibold px-2 py-0.5 rounded ${info.cls}`}
+                            >
+                              {info.label}
+                            </span>
+                          );
+                        })
                       )}
                     </div>
                   </td>
-                  <td className="px-4 py-3 text-right whitespace-nowrap space-x-1.5">
-                    <button
-                      type="button"
-                      onClick={() => handleMove(item, 'entrada')}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 text-xs font-semibold"
-                    >
-                      <ArrowUpCircle className="w-3.5 h-3.5" /> +1
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleMove(item, 'saida')}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 text-xs font-semibold"
-                    >
-                      <ArrowDownCircle className="w-3.5 h-3.5" /> -1
-                    </button>
+                  <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleMove(item, 'entrada')}
+                        className="px-2 py-1 rounded-md bg-[#E7F3EC] text-[#2D6A4F] hover:bg-[#d7ebdf] text-xs font-semibold inline-flex items-center gap-1"
+                        title="Registrar entrada (+1)"
+                      >
+                        <ArrowUpCircle className="w-3.5 h-3.5" /> +1
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleMove(item, 'saida')}
+                        className="px-2 py-1 rounded-md bg-[#FBF0E9] text-[#A9572A] hover:bg-[#f4dfd1] text-xs font-semibold inline-flex items-center gap-1"
+                        title="Registrar saída (-1)"
+                      >
+                        <ArrowDownCircle className="w-3.5 h-3.5" /> -1
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openHistory(item)}
+                        className="p-1.5 rounded-md border border-[#E4DFD5] text-[#52606D] hover:bg-white"
+                        title="Ver histórico de movimentações"
+                      >
+                        <History className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -244,6 +219,140 @@ export default function EstoqueView({ onDataChanged }) {
           </table>
         </div>
       </div>
+
+      {/* Modal: Cadastrar Item */}
+      <Modal
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        title="Novo medicamento ou insumo"
+        subtitle="Itens são ordenados automaticamente pela validade mais próxima."
+      >
+        <form onSubmit={handleCreate} className="space-y-3.5">
+          <div className="space-y-1">
+            <label className="text-xs font-semibold text-[#3E4C59]">Nome do produto *</label>
+            <input
+              required
+              value={form.nome}
+              onChange={(e) => setForm({ ...form, nome: e.target.value })}
+              className="w-full px-3 py-2 rounded-lg border border-[#D8D2C7] text-sm"
+            />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-[#3E4C59]">Categoria</label>
+              <select
+                value={form.categoria}
+                onChange={(e) => setForm({ ...form, categoria: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-[#D8D2C7] text-sm bg-white"
+              >
+                <option value="Medicamento">Medicamento</option>
+                <option value="Vacina">Vacina</option>
+                <option value="Antibiótico">Antibiótico</option>
+                <option value="Anti-inflamatório">Anti-inflamatório</option>
+                <option value="Insumo">Insumo clínico</option>
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-[#3E4C59]">Lote *</label>
+              <input
+                required
+                placeholder="Ex.: LOTE-2026A"
+                value={form.lote}
+                onChange={(e) => setForm({ ...form, lote: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-[#D8D2C7] text-sm"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-[#3E4C59]">Quantidade inicial *</label>
+              <input
+                required
+                type="number"
+                min="0"
+                value={form.quantidade}
+                onChange={(e) => setForm({ ...form, quantidade: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-[#D8D2C7] text-sm"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-[#3E4C59]">Estoque mínimo</label>
+              <input
+                type="number"
+                min="0"
+                value={form.estoque_minimo}
+                onChange={(e) => setForm({ ...form, estoque_minimo: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-[#D8D2C7] text-sm"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-[#3E4C59]">Unidade</label>
+              <input
+                value={form.unidade}
+                onChange={(e) => setForm({ ...form, unidade: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-[#D8D2C7] text-sm"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-[#3E4C59]">Validade *</label>
+              <input
+                required
+                type="date"
+                value={form.data_validade}
+                onChange={(e) => setForm({ ...form, data_validade: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-[#D8D2C7] text-sm"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setCreateOpen(false)}
+              className="px-4 py-2 rounded-lg border border-[#E4DFD5] text-sm text-[#52606D]"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              className="px-4 py-2 rounded-lg bg-[#0F4C5C] text-white text-sm font-semibold"
+            >
+              Salvar item
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal: Extrato de Movimentações */}
+      <Modal
+        open={Boolean(historyItem)}
+        onClose={() => setHistoryItem(null)}
+        title="Histórico de movimentações"
+        subtitle={historyItem ? `${historyItem.nome} · Lote ${historyItem.lote}` : ''}
+      >
+        {movimentacoes.length === 0 ? (
+          <p className="text-sm text-[#7B8794] py-4 text-center">
+            Nenhuma entrada ou saída registrada após a carga inicial.
+          </p>
+        ) : (
+          <div className="divide-y divide-[#EFECE6]">
+            {movimentacoes.map((m) => (
+              <div key={m.id} className="py-2.5 flex items-center justify-between text-xs">
+                <div>
+                  <p className="font-semibold text-[#1F2933]">{m.motivo || 'Movimentação manual'}</p>
+                  <p className="text-[#7B8794]">{m.criado_em}</p>
+                </div>
+                <span
+                  className={`font-bold px-2 py-0.5 rounded tabular-nums ${
+                    m.tipo === 'entrada'
+                      ? 'bg-[#E7F3EC] text-[#2D6A4F]'
+                      : 'bg-[#FBF0E9] text-[#A9572A]'
+                  }`}
+                >
+                  {m.tipo === 'entrada' ? `+${m.quantidade}` : `-${m.quantidade}`}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }
