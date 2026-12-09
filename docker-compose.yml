@@ -1,0 +1,47 @@
+services:
+  vetsys:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: vetsys-saas:latest
+    container_name: vetsys-app
+    ports:
+      - "8000:8000"
+    environment:
+      VETSYS_DB_PATH: /app/backend/data/vetsys.db
+    volumes:
+      - vetsys_data:/app/backend/data
+      - vetsys_uploads:/app/backend/uploads
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # Banco PostgreSQL 16 pré-configurado para a evolução Multi-Tenant (Release 2+)
+  # Ative com: docker compose --profile prod-db up -d
+  postgres:
+    image: postgres:16-alpine
+    container_name: vetsys-postgres
+    profiles: ["prod-db"]
+    environment:
+      POSTGRES_DB: vetsys
+      POSTGRES_USER: vetsys
+      POSTGRES_PASSWORD: vetsys_dev_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - vetsys_pgdata:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vetsys -d vetsys"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  vetsys_data:
+  vetsys_uploads:
+  vetsys_pgdata:

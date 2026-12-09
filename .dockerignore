@@ -1,0 +1,32 @@
+# Git & docs pesados
+.git/
+.gitignore
+docs/
+*.pdf
+552546_SousaWelington_Incremento1/
+552546_SousaWelington_Incremento2/
+[GPS-2026.2] Incrementos/
+
+# Python caches e ambientes virtuais locais
+backend/.venv/
+.venv/
+venv/
+**/__pycache__/
+**/*.py[cod]
+.pytest_cache/
+backend/data/*.db
+backend/data/*.db-journal
+backend/uploads/*
+!backend/uploads/.gitkeep
+
+# Node caches e builds locais (recompilados no stage 1)
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+.env
