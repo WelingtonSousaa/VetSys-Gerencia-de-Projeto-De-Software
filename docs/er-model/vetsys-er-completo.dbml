@@ -1,0 +1,927 @@
+// ============================================================================
+// VetSys — Sistema Integrado de Gestão para Clínicas Veterinárias (SaaS)
+// Modelo Entidade-Relacionamento Completo (Enterprise Multi-Tenant) em DBML
+// Compatível com: https://dbdiagram.io
+// Rastreabilidade: Incrementos 1, 2 e 3 (EAP 1.0, RF01-RF03, RNF01-RNF02,
+//                  ISO/IEC 25010, LGPD, BSC/NPS, Riscos R1/R2/R3 e CR-01)
+// ============================================================================
+
+Project VetSys_SaaS_Completo {
+  database_type: 'PostgreSQL'
+  Note: '''
+    # VetSys — Arquitetura de Dados Completa (TechVet Solutions)
+    Plataforma SaaS multi-tenant para clínicas veterinárias de pequeno e médio porte.
+    Contempla: Multi-tenancy/Assinaturas, LGPD/Auditoria, CRM de Tutores & Pets (1:N),
+    Agenda Inteligente (anti-choque + fila de espera), Prontuário Eletrônico (PEP),
+    Vacinação, Exames, Internação, Estoque por Lote/Validade, Financeiro da Clínica,
+    Motor de Lembretes 7d/1d com Fallback (R2), NPS (BSC) e Migração Atômica (CR-01 / R3).
+  '''
+}
+
+// ============================================================================
+// ENUMS DE DOMÍNIO
+// ============================================================================
+
+Enum status_assinatura {
+  trial
+  ativa
+  inadimplente
+  suspensa
+  cancelada
+}
+
+Enum papel_usuario {
+  super_admin
+  admin_clinica
+  gestor
+  veterinario
+  recepcionista
+  auxiliar_vet
+  financeiro
+}
+
+Enum especie_pet {
+  cao
+  gato
+  ave
+  roedor
+  reptil
+  silvestre
+  outro
+}
+
+Enum sexo_pet {
+  macho
+  femea
+  indefinido
+}
+
+Enum tipo_agendamento {
+  consulta
+  cirurgia
+  retorno
+  vacinacao
+  exame
+}
+
+Enum status_agendamento {
+  agendado
+  confirmado
+  em_atendimento
+  concluido
+  cancelado
+  nao_compareceu
+}
+
+Enum origem_agendamento {
+  recepcao
+  whatsapp
+  portal_tutor
+  importacao_cr01
+}
+
+Enum status_exame {
+  solicitado
+  coletado
+  em_analise
+  laudado
+  cancelado
+}
+
+Enum status_internacao {
+  internado
+  alta_medica
+  transferido
+  obito
+}
+
+Enum categoria_insumo {
+  vacina
+  antibiotico
+  anti_inflamatorio
+  analgesico
+  antiparasitario
+  insumo_cirurgico
+  racao_terapeutica
+  outro
+}
+
+Enum alerta_lote {
+  ok
+  vencimento_proximo
+  vencido
+  estoque_baixo
+  esgotado
+}
+
+Enum tipo_movimentacao_estoque {
+  entrada_compra
+  saida_clinica
+  saida_venda
+  perda_vencimento
+  ajuste_inventario
+  devolucao
+}
+
+Enum status_pagamento {
+  pendente
+  parcial
+  pago
+  estornado
+  cancelado
+}
+
+Enum forma_pagamento {
+  pix
+  cartao_credito
+  cartao_debito
+  dinheiro
+  boleto
+  plano_saude_pet
+}
+
+Enum tipo_evento_lembrete {
+  vacina
+  consulta
+  retorno
+  aniversario_pet
+  pesquisa_nps
+}
+
+Enum status_lembrete {
+  pendente
+  enviado
+  fallback_email
+  falha
+  bloqueado_lgpd
+}
+
+Enum status_importacao {
+  preview
+  concluida
+  rollback
+}
+
+// ============================================================================
+// 1. SAAS MULTI-TENANT, ASSINATURAS, ACESSO E AUDITORIA LGPD
+// ============================================================================
+
+Table planos_saas {
+  id bigserial [pk]
+  codigo varchar(40) [not null, unique]
+  nome varchar(80) [not null]
+  valor_mensal numeric(10,2) [not null]
+  limite_usuarios int [not null]
+  limite_pets int
+  limite_lembretes_mes int [not null]
+  inclui_whatsapp_api boolean [not null, default: true]
+  inclui_internacao boolean [not null, default: false]
+  ativo boolean [not null, default: true]
+  criado_em timestamptz [not null, default: `now()`]
+
+  Note: 'Planos comerciais SaaS da TechVet Solutions (alinhado ao Business Case).'
+}
+
+Table clinicas {
+  id bigserial [pk]
+  plano_id bigint [not null, ref: > planos_saas.id]
+  razao_social varchar(160) [not null]
+  nome_fantasia varchar(140) [not null]
+  cnpj varchar(18) [not null, unique]
+  telefone varchar(25) [not null]
+  email_contato varchar(140) [not null]
+  endereco_logradouro varchar(180)
+  cidade varchar(80) [not null]
+  uf char(2) [not null]
+  cep varchar(10)
+  timezone varchar(50) [not null, default: 'America/Fortaleza']
+  status status_assinatura [not null, default: 'trial']
+  modo_transicao_hibrida boolean [not null, default: true, note: 'CR-01: permite anexar ficha de papel nos primeiros 30 dias (mitigacao R1).']
+  criado_em timestamptz [not null, default: `now()`]
+  atualizado_em timestamptz [not null, default: `now()`]
+
+  indexes {
+    (status)
+    (plano_id)
+  }
+
+  Note: 'Tenant principal do SaaS. Isolamento logico de dados por clinica_id.'
+}
+
+Table assinaturas_faturas {
+  id bigserial [pk]
+  clinica_id bigint [not null, ref: > clinicas.id]
+  plano_id bigint [not null, ref: > planos_saas.id]
+  competencia char(7) [not null, note: 'Formato YYYY-MM']
+  valor_cobrado numeric(10,2) [not null]
+  vencimento_em date [not null]
+  pago_em timestamptz
+  status status_pagamento [not null, default: 'pendente']
+  gateway_referencia varchar(120)
+  criado_em timestamptz [not null, default: `now()`]
+
+  indexes {
+    (clinica_id, competencia) [unique]
+    (status, vencimento_em)
+  }
+
+  Note: 'Faturamento recorrente SaaS (receita projetada no VPL/TIR do Incremento 1).'
+}
+
+Table usuarios {
+  id bigserial [pk]
+  clinica_id bigint [not null, ref: > clinicas.id]
+  nome varchar(140) [not null]
+  email varchar(160) [not null]
+  senha_hash varchar(255) [not null]
+  papel papel_usuario [not null]
+  telefone varchar(25)
+  mfa_ativo boolean [not null, default: false]
+  ativo boolean [not null, default: true]
+  ultimo_acesso_em timestamptz
+  criado_em timestamptz [not null, default: `now()`]
+
+  indexes {
+    (clinica_id, email) [unique]
+    (clinica_id, papel)
+  }
+
+  Note: 'Usuarios autenticados com controle de acesso baseado em papeis (RBAC).'
+}
+
+Table auditoria_logs {
+  id bigserial [pk]
+  clinica_id bigint [not null, ref: > clinicas.id]
+  usuario_id bigint [ref: > usuarios.id]
+  entidade varchar(60) [not null, note: 'Ex: tutores, prontuarios, exames_anexos']
+  entidade_id bigint [not null]
+  acao varchar(30) [not null, note: 'CREATE, READ_SENSITIVE, UPDATE, DELETE, EXPORT']
+  ip_origem varchar(45)
+  user_agent varchar(255)
+  diff_json jsonb
+  criado_em timestamptz [not null, default: `now()`]
+
+  indexes {
+    (clinica_id, entidade, entidade_id)
+    (clinica_id, criado_em)
+  }
+
+  Note: 'Trilha de auditoria imutavel exigida para conformidade LGPD e ISO/IEC 25010.'
+}
+
+Table onboarding_progresso {
+  id bigserial [pk]
+  clinica_id bigint [not null, ref: > clinicas.id]
+  usuario_id bigint [not null, ref: > usuarios.id]
+  passo_codigo varchar(40) [not null, note: 'tutor_pet, agendamento, prontuario, estoque, lembretes']
+  titulo varchar(120) [not null]
+  concluido boolean [not null, default: false]
+  tempo_conclusao_seg numeric(8,2)
+  concluido_em timestamptz
+
+  indexes {
+    (clinica_id, usuario_id, passo_codigo) [unique]
+  }
+
+  Note: 'Acompanha a meta ISO/IEC 25010 de >= 95% de sucesso no onboarding (Mitigacao R1).'
+}
+
+// ============================================================================
+// 2. CRM CLINICO — TUTORES, CONSENTIMENTO LGPD E PACIENTES (PETS)
+// ============================================================================
+
+Table tutores {
+  id bigserial [pk]
+  clinica_id bigint [not null, ref: > clinicas.id]
+  nome varchar(150) [not null]
+  cpf_cifrado varchar(255) [note: 'Armazenado cifrado (AES-256) e mascarado na UI (LGPD).']
+  cpf_hash char(64) [note: 'Hash SHA-256 para busca exata sem expor texto claro.']
+  telefone_whatsapp varchar(25) [not null]
+  email varchar(160) [not null]
+  endereco varchar(220)
+  canal_preferido varchar(20) [not null, default: 'whatsapp']
+  consentimento_lgpd boolean [not null, default: false]
+  consentimento_em timestamptz
+  opt_out_lembretes boolean [not null, default: false]
+  ativo boolean [not null, default: true]
+  criado_em timestamptz [not null, default: `now()`]
+  atualizado_em timestamptz [not null, default: `now()`]
+
+  indexes {
+    (clinica_id, email) [unique]
+    (clinica_id, nome)
+    (clinica_id, cpf_hash)
+  }
+
+  Note: 'RF01: Cadastro de Tutores com relacao 1:N para Pets e governanca LGPD.'
+}
+
+Table termos_consentimento_lgpd {
+  id bigserial [pk]
+  clinica_id bigint [not null, ref: > clinicas.id]
+  tutor_id bigint [not null, ref: > tutores.id]
+  versao_termo varchar(20) [not null]
+  finalidade varchar(80) [not null, note: 'prontuario, lembretes_whatsapp, lembretes_email, nps']
+  aceito boolean [not null]
+  ip_aceite varchar(45)
+  evidencia_canal varchar(40) [not null, note: 'recepcao, link_whatsapp, portal_tutor']
+  registrado_em timestamptz [not null, default: `now()`]
+
+  indexes {
+    (tutor_id, finalidade, registrado_em)
+  }
+
+  Note: 'Historico versionado de aceite/revogacao LGPD para auditoria juridica.'
+}
+
+Table pets {
+  id bigserial [pk]
+  clinica_id bigint [not null, ref: > clinicas.id]
+  tutor_id bigint [not null, ref: > tutores.id]
+  nome varchar(100) [not null]
+  microchip varchar(60)
+  especie especie_pet [not null]
+  raca varchar(80) [not null, default: 'SRD']
+  sexo sexo_pet [not null, default: 'indefinido']
+  castrado boolean [not null, default: false]
+  data_nascimento date
+  peso_atual_kg numeric(6,2)
+  pelagem varchar(60)
+  alergias text
+  condicoes_cronicas text
+  foto_url varchar(255)
+  obito_em date
+  ativo boolean [not null, default: true]
+  criado_em timestamptz [not null, default: `now()`]
+
+  indexes {
+    (clinica_id, tutor_id)
+    (clinica_id, nome)
+    (microchip)
+  }
+
+  Note: 'RF01: Multiplos pacientes (pets) vinculados a um unico tutor.'
+}
+
+// ============================================================================
+// 3. AGENDA, RECEPCAO INTELIGENTE E CORPO CLINICO
+// ============================================================================
+
+Table veterinarios {
+  id bigserial [pk]
+  clinica_id bigint [not null, ref: > clinicas.id]
+  usuario_id bigint [not null, unique, ref: - usuarios.id]
+  crmv varchar(30) [not null]
+  uf_crmv char(2) [not null]
+  especialidade varchar(120) [not null]
+  cor_calendario char(7) [not null, default: '#0ea5e9']
+  duracao_padrao_min int [not null, default: 30]
+  ativo boolean [not null, default: true]
+
+  indexes {
+    (clinica_id, crmv, uf_crmv) [unique]
+  }
+
+  Note: 'Medicos veterinarios habilitados para atendimento e assinatura de PEP.'
+}
+
+Table salas_consultorios {
+  id bigserial [pk]
+  clinica_id bigint [not null, ref: > clinicas.id]
+  nome varchar(80) [not null, note: 'Ex: Consultorio 1, Centro Cirurgico, Sala de Vacina']
+  tipo_recurso varchar(40) [not null]
+  capacidade int [not null, default: 1]
+  ativa boolean [not null, default: true]
+
+  indexes {
+    (clinica_id, nome) [unique]
+  }
+}
+
+Table horarios_disponibilidade {
+  id bigserial [pk]
+  veterinario_id bigint [not null, ref: > veterinarios.id]
+  dia_semana smallint [not null, note: '0=Dom .. 6=Sab']
+  hora_inicio time [not null]
+  hora_fim time [not null]
+  ativo boolean [not null, default: true]
+
+  indexes {
+    (veterinario_id, dia_semana)
+  }
+}
+
+Table agendamentos {
+  id bigserial [pk]
+  clinica_id bigint [not null, ref: > clinicas.id]
+  pet_id bigint [not null, ref: > pets.id]
+  veterinario_id bigint [not null, ref: > veterinarios.id]
+  sala_id bigint [ref: > salas_consultorios.id]
+  criado_por_usuario_id bigint [ref: > usuarios.id]
+  tipo tipo_agendamento [not null, default: 'consulta']
+  data_hora_inicio timestamptz [not null]
+  data_hora_fim timestamptz [not null]
+  duracao_min int [not null, default: 30]
+  status status_agendamento [not null, default: 'agendado']
+  origem origem_agendamento [not null, default: 'recepcao']
+  observacoes text
+  motivo_cancelamento text
+  tempo_cadastro_seg numeric(6,2) [note: 'Metrica ISO/IEC 25010: meta < 45 segundos por agendamento.']
+  criado_em timestamptz [not null, default: `now()`]
+  atualizado_em timestamptz [not null, default: `now()`]
+
+  indexes {
+    (clinica_id, veterinario_id, data_hora_inicio)
+    (clinica_id, sala_id, data_hora_inicio)
+    (clinica_id, status, data_hora_inicio)
+  }
+
+  Note: 'RF02 & WBS 1.3: Bloqueio de sobreposicao de horarios por veterinario e sala (HTTP 409).'
+}
+
+Table fila_espera {
+  id bigserial [pk]
+  clinica_id bigint [not null, ref: > clinicas.id]
+  pet_id bigint [not null, ref: > pets.id]
+  veterinario_preferido_id bigint [ref: > veterinarios.id]
+  tipo_desejado tipo_agendamento [not null]
+  prioridade smallint [not null, default: 3, note: '1=Urgente .. 5=Flexivel']
+  janela_preferida varchar(60) [note: 'Manha, Tarde, Qualquer horario']
+  notificado_vaga boolean [not null, default: false]
+  convertido_agendamento_id bigint [ref: - agendamentos.id]
+  criado_em timestamptz [not null, default: `now()`]
+
+  indexes {
+    (clinica_id, prioridade, criado_em)
+  }
+
+  Note: 'Reduz ociosidade de agenda preenchendo cancelamentos (Business Case Inc. 1).'
+}
+
+// ============================================================================
+// 4. PRONTUARIO ELETRONICO (PEP), VACINAS, EXAMES E INTERNACAO
+// ============================================================================
+
+Table prontuarios {
+  id bigserial [pk]
+  clinica_id bigint [not null, ref: > clinicas.id]
+  pet_id bigint [not null, ref: > pets.id]
+  veterinario_id bigint [not null, ref: > veterinarios.id]
+  agendamento_id bigint [ref: - agendamentos.id]
+  queixa_motivo text [not null, note: 'Campo essencial obrigatorio (UI enxuta — Mitigacao R1).']
+  anamnese text
+  peso_consulta_kg numeric(6,2)
+  temperatura_c numeric(4,1)
+  freq_cardiaca_bpm int
+  freq_respiratoria_mpm int
+  diagnostico_principal varchar(220)
+  conduta_prescricao text [not null, note: 'Campo essencial obrigatorio (UI enxuta — Mitigacao R1).']
+  ficha_legada_ref varchar(80) [note: 'CR-01: Referencia a ficha de papel durante transicao hibrida.']
+  assinado_digitalmente boolean [not null, default: false]
+  criado_em timestamptz [not null, default: `now()`]
+  atualizado_em timestamptz [not null, default: `now()`]
+
+  indexes {
+    (clinica_id, pet_id, criado_em)
+    (veterinario_id, criado_em)
+  }
+
+  Note: 'EAP 1.4 & US03: Prontuario Eletronico enxuto com evolucao clinica completa.'
+}
+
+Table prescricoes {
+  id bigserial [pk]
+  prontuario_id bigint [not null, ref: > prontuarios.id]
+  veterinario_id bigint [not null, ref: > veterinarios.id]
+  tipo_receituario varchar(30) [not null, default: 'simples', note: 'simples, controle_especial, antimicrobiano']
+  observacoes_gerais text
+  emitida_em timestamptz [not null, default: `now()`]
+}
+
+Table prescricao_itens {
+  id bigserial [pk]
+  prescricao_id bigint [not null, ref: > prescricoes.id]
+  produto_id bigint [ref: > produtos_insumos.id]
+  medicamento_nome varchar(140) [not null]
+  dosagem varchar(80) [not null]
+  via_administracao varchar(40) [not null, note: 'Oral, Subcutanea, Intravenosa, Topica']
+  frequencia varchar(80) [not null, note: 'Ex: A cada 12h']
+  duracao_dias int [not null]
+}
+
+Table carteira_vacinas {
+  id bigserial [pk]
+  clinica_id bigint [not null, ref: > clinicas.id]
+  pet_id bigint [not null, ref: > pets.id]
+  prontuario_id bigint [ref: > prontuarios.id]
+  veterinario_id bigint [not null, ref: > veterinarios.id]
+  estoque_lote_id bigint [ref: > estoque_lotes.id, note: 'Rastreabilidade sanitaria do lote da vacina aplicada.']
+  vacina_nome varchar(120) [not null]
+  dose_numero varchar(30) [note: '1a dose, 2a dose, Reforco Anual']
+  aplicada_em date [not null]
+  proxima_dose_em date [note: 'Alimenta automaticamente o motor de lembretes 7d e 1d (RF03).']
+  reacao_adversa text
+
+  indexes {
+    (clinica_id, proxima_dose_em)
+    (pet_id, aplicada_em)
+  }
+
+  Note: 'Carteira digital integrada ao estoque por lote e ao motor de lembretes RF03.'
+}
+
+Table exames_solicitacoes {
+  id bigserial [pk]
+  clinica_id bigint [not null, ref: > clinicas.id]
+  prontuario_id bigint [not null, ref: > prontuarios.id]
+  pet_id bigint [not null, ref: > pets.id]
+  tipo_exame varchar(120) [not null, note: 'Hemograma, Raio-X, Ultrassom, Bioquimico']
+  laboratorio_externo varchar(120)
+  status status_exame [not null, default: 'solicitado']
+  laudo_resumo text
+  solicitado_em timestamptz [not null, default: `now()`]
+  concluido_em timestamptz
+
+  indexes {
+    (clinica_id, status)
+    (pet_id, solicitado_em)
+  }
+}
+
+Table exames_anexos {
+  id bigserial [pk]
+  clinica_id bigint [not null, ref: > clinicas.id]
+  prontuario_id bigint [not null, ref: > prontuarios.id]
+  exame_solicitacao_id bigint [ref: > exames_solicitacoes.id]
+  pet_id bigint [not null, ref: > pets.id]
+  nome_original varchar(200) [not null]
+  storage_key varchar(255) [not null, unique]
+  tipo_mime varchar(80) [not null]
+  tamanho_bytes bigint [not null]
+  hash_sha256 char(64) [not null, note: 'Integridade do arquivo de exame (ISO 25010 Seguranca).']
+  descricao varchar(255)
+  criado_em timestamptz [not null, default: `now()`]
+
+  indexes {
+    (prontuario_id)
+    (pet_id, criado_em)
+  }
+
+  Note: 'US02 Inc.1 / US03: Fotos e PDFs de exames anexados diretamente ao PEP.'
+}
+
+Table internacoes {
+  id bigserial [pk]
+  clinica_id bigint [not null, ref: > clinicas.id]
+  pet_id bigint [not null, ref: > pets.id]
+  prontuario_origem_id bigint [not null, ref: > prontuarios.id]
+  veterinario_responsavel_id bigint [not null, ref: > veterinarios.id]
+  sala_id bigint [ref: > salas_consultorios.id]
+  leito_baia varchar(30) [not null]
+  motivo_internacao text [not null]
+  status status_internacao [not null, default: 'internado']
+  admitido_em timestamptz [not null, default: `now()`]
+  alta_prevista_em timestamptz
+  alta_efetiva_em timestamptz
+
+  indexes {
+    (clinica_id, status)
+  }
+}
+
+Table evolucoes_internacao {
+  id bigserial [pk]
+  internacao_id bigint [not null, ref: > internacoes.id]
+  usuario_id bigint [not null, ref: > usuarios.id]
+  temperatura_c numeric(4,1)
+  freq_cardiaca_bpm int
+  alimentacao_status varchar(60)
+  medicacao_administrada text
+  observacoes text [not null]
+  registrado_em timestamptz [not null, default: `now()`]
+
+  indexes {
+    (internacao_id, registrado_em)
+  }
+}
+
+// ============================================================================
+// 5. ESTOQUE, LOTES, FORNECEDORES E PREVENCAO DE PERDAS
+// ============================================================================
+
+Table fornecedores {
+  id bigserial [pk]
+  clinica_id bigint [not null, ref: > clinicas.id]
+  razao_social varchar(150) [not null]
+  cnpj varchar(18) [not null]
+  telefone varchar(25)
+  email varchar(140)
+  prazo_entrega_dias int [default: 5]
+  ativo boolean [not null, default: true]
+
+  indexes {
+    (clinica_id, cnpj) [unique]
+  }
+}
+
+Table produtos_insumos {
+  id bigserial [pk]
+  clinica_id bigint [not null, ref: > clinicas.id]
+  sku varchar(50) [not null]
+  nome varchar(150) [not null]
+  categoria categoria_insumo [not null]
+  principio_ativo varchar(140)
+  uso_controlado boolean [not null, default: false]
+  unidade_medida varchar(20) [not null, default: 'un']
+  estoque_minimo int [not null, default: 5]
+  preco_custo numeric(10,2) [not null, default: 0]
+  preco_venda numeric(10,2) [not null, default: 0]
+  ativo boolean [not null, default: true]
+
+  indexes {
+    (clinica_id, sku) [unique]
+    (clinica_id, categoria)
+  }
+
+  Note: 'Catalogo de medicamentos e insumos (EAP 1.5).'
+}
+
+Table estoque_lotes {
+  id bigserial [pk]
+  clinica_id bigint [not null, ref: > clinicas.id]
+  produto_id bigint [not null, ref: > produtos_insumos.id]
+  fornecedor_id bigint [ref: > fornecedores.id]
+  numero_lote varchar(60) [not null]
+  quantidade_atual int [not null, default: 0]
+  data_fabricacao date
+  data_validade date [not null]
+  status_alerta alerta_lote [not null, default: 'ok']
+  atualizado_em timestamptz [not null, default: `now()`]
+
+  indexes {
+    (clinica_id, produto_id, numero_lote) [unique]
+    (clinica_id, data_validade)
+    (clinica_id, status_alerta)
+  }
+
+  Note: 'Controle FEFO (First Expired, First Out) para zerar perdas por vencimento (~0%).'
+}
+
+Table estoque_movimentacoes {
+  id bigserial [pk]
+  clinica_id bigint [not null, ref: > clinicas.id]
+  lote_id bigint [not null, ref: > estoque_lotes.id]
+  usuario_id bigint [not null, ref: > usuarios.id]
+  prontuario_id bigint [ref: > prontuarios.id]
+  tipo tipo_movimentacao_estoque [not null]
+  quantidade int [not null]
+  saldo_anterior int [not null]
+  saldo_posterior int [not null]
+  motivo varchar(255)
+  criado_em timestamptz [not null, default: `now()`]
+
+  indexes {
+    (lote_id, criado_em)
+    (clinica_id, tipo, criado_em)
+  }
+}
+
+// ============================================================================
+// 6. FINANCEIRO DA CLINICA E FATURAMENTO DE ATENDIMENTOS
+// ============================================================================
+
+Table servicos_tabela {
+  id bigserial [pk]
+  clinica_id bigint [not null, ref: > clinicas.id]
+  codigo varchar(40) [not null]
+  nome varchar(140) [not null]
+  tipo_vinculado tipo_agendamento
+  preco_padrao numeric(10,2) [not null]
+  ativo boolean [not null, default: true]
+
+  indexes {
+    (clinica_id, codigo) [unique]
+  }
+}
+
+Table atendimentos_faturas {
+  id bigserial [pk]
+  clinica_id bigint [not null, ref: > clinicas.id]
+  tutor_id bigint [not null, ref: > tutores.id]
+  agendamento_id bigint [ref: - agendamentos.id]
+  internacao_id bigint [ref: - internacoes.id]
+  subtotal numeric(10,2) [not null, default: 0]
+  desconto numeric(10,2) [not null, default: 0]
+  valor_total numeric(10,2) [not null, default: 0]
+  status status_pagamento [not null, default: 'pendente']
+  emitida_em timestamptz [not null, default: `now()`]
+
+  indexes {
+    (clinica_id, status, emitida_em)
+    (tutor_id)
+  }
+}
+
+Table fatura_itens {
+  id bigserial [pk]
+  fatura_id bigint [not null, ref: > atendimentos_faturas.id]
+  servico_id bigint [ref: > servicos_tabela.id]
+  produto_id bigint [ref: > produtos_insumos.id]
+  descricao varchar(180) [not null]
+  quantidade numeric(8,2) [not null, default: 1]
+  valor_unitario numeric(10,2) [not null]
+  valor_subtotal numeric(10,2) [not null]
+}
+
+Table pagamentos {
+  id bigserial [pk]
+  fatura_id bigint [not null, ref: > atendimentos_faturas.id]
+  forma forma_pagamento [not null]
+  valor_pago numeric(10,2) [not null]
+  parcelas smallint [not null, default: 1]
+  nsu_transacao varchar(100)
+  pago_em timestamptz [not null, default: `now()`]
+
+  indexes {
+    (fatura_id)
+    (pago_em)
+  }
+}
+
+// ============================================================================
+// 7. AUTOMACAO DE LEMBRETES (RF03 / R2), CONTINGENCIA E NPS (BSC)
+// ============================================================================
+
+Table regras_lembrete {
+  id bigserial [pk]
+  clinica_id bigint [not null, ref: > clinicas.id]
+  tipo_evento tipo_evento_lembrete [not null]
+  antecedencia_dias int [not null, note: 'RF03: padrao 7 dias e 1 dia antes do vencimento.']
+  template_mensagem text [not null]
+  ativo boolean [not null, default: true]
+
+  indexes {
+    (clinica_id, tipo_evento, antecedencia_dias) [unique]
+  }
+}
+
+Table provedores_mensageria {
+  id bigserial [pk]
+  clinica_id bigint [not null, ref: > clinicas.id]
+  nome varchar(80) [not null, note: 'Ex: WhatsApp Business API, SendGrid Email, Twilio SMS']
+  canal varchar(20) [not null, note: 'whatsapp, email, sms']
+  prioridade_fallback smallint [not null, default: 1, note: '1=Primario (WhatsApp), 2=Fallback Contingencia (Email) — Risco R2.']
+  endpoint_url varchar(255)
+  saudavel boolean [not null, default: true]
+  ativo boolean [not null, default: true]
+
+  indexes {
+    (clinica_id, prioridade_fallback)
+  }
+
+  Note: 'Implementa o Padrao Adapter de mensageria para mitigar o Risco R2 (API WhatsApp).'
+}
+
+Table lembretes_enviados {
+  id bigserial [pk]
+  clinica_id bigint [not null, ref: > clinicas.id]
+  regra_id bigint [ref: > regras_lembrete.id]
+  provedor_tentado_id bigint [ref: > provedores_mensageria.id]
+  provedor_efetivo_id bigint [ref: > provedores_mensageria.id]
+  tutor_id bigint [not null, ref: > tutores.id]
+  pet_id bigint [not null, ref: > pets.id]
+  tipo_evento tipo_evento_lembrete [not null]
+  referencia_id bigint [not null, note: 'ID da carteira_vacinas ou agendamentos']
+  janela_dias int [not null, note: '7 ou 1']
+  idempotency_key varchar(120) [not null, unique, note: 'Garante zero spam/duplicacao (RF03 + PDCA).']
+  status status_lembrete [not null]
+  mensagem_renderizada text [not null]
+  detalhe_gateway text
+  enviado_em timestamptz [not null, default: `now()`]
+
+  indexes {
+    (clinica_id, status, enviado_em)
+    (tutor_id, enviado_em)
+  }
+
+  Note: 'RF03 & CPM: Registro auditavel de disparos, fallbacks R2 e bloqueios LGPD.'
+}
+
+Table pesquisas_nps {
+  id bigserial [pk]
+  clinica_id bigint [not null, ref: > clinicas.id]
+  tutor_id bigint [not null, ref: > tutores.id]
+  agendamento_id bigint [not null, unique, ref: - agendamentos.id]
+  nota smallint [not null, note: 'Escala 0 a 10 (Promotor 9-10, Neutro 7-8, Detrator 0-6)']
+  comentario text
+  respondido_em timestamptz [not null, default: `now()`]
+
+  indexes {
+    (clinica_id, respondido_em)
+  }
+
+  Note: 'Alimenta o indicador NPS da perspectiva Clientes do Balanced Scorecard (Inc. 1).'
+}
+
+// ============================================================================
+// 8. MIGRACAO ASSISTIDA E CONTROLE INTEGRADO DE MUDANCAS (CR-01 / R3)
+// ============================================================================
+
+Table importacoes_lotes {
+  id bigserial [pk]
+  clinica_id bigint [not null, ref: > clinicas.id]
+  usuario_id bigint [not null, ref: > usuarios.id]
+  arquivo_nome varchar(180) [not null]
+  hash_arquivo_sha256 char(64)
+  total_linhas int [not null]
+  linhas_validas int [not null]
+  linhas_com_erro int [not null]
+  registros_importados int [not null, default: 0]
+  status status_importacao [not null]
+  detalhes text
+  criado_em timestamptz [not null, default: `now()`]
+
+  indexes {
+    (clinica_id, criado_em)
+    (status)
+  }
+
+  Note: 'CR-01 & Mitigacao R3: Auditoria de preview, commit atomico e rollback preventivo.'
+}
+
+Table importacoes_erros_linha {
+  id bigserial [pk]
+  importacao_id bigint [not null, ref: > importacoes_lotes.id]
+  numero_linha int [not null]
+  campo_invalido varchar(80)
+  mensagem_erro text [not null]
+  dados_brutos_json jsonb
+
+  indexes {
+    (importacao_id, numero_linha)
+  }
+}
+
+// ============================================================================
+// TABLE GROUPS (ORGANIZACAO VISUAL NO DBDIAGRAM.IO)
+// ============================================================================
+
+TableGroup saas_acesso_lgpd [color: #1e293b] {
+  planos_saas
+  clinicas
+  assinaturas_faturas
+  usuarios
+  auditoria_logs
+  onboarding_progresso
+}
+
+TableGroup crm_tutores_pets [color: #0284c7] {
+  tutores
+  termos_consentimento_lgpd
+  pets
+}
+
+TableGroup agenda_recepcao [color: #059669] {
+  veterinarios
+  salas_consultorios
+  horarios_disponibilidade
+  agendamentos
+  fila_espera
+}
+
+TableGroup pep_clinico_internacao [color: #4f46e5] {
+  prontuarios
+  prescricoes
+  prescricao_itens
+  carteira_vacinas
+  exames_solicitacoes
+  exames_anexos
+  internacoes
+  evolucoes_internacao
+}
+
+TableGroup estoque_suprimentos [color: #d97706] {
+  fornecedores
+  produtos_insumos
+  estoque_lotes
+  estoque_movimentacoes
+}
+
+TableGroup financeiro_clinica [color: #0f766e] {
+  servicos_tabela
+  atendimentos_faturas
+  fatura_itens
+  pagamentos
+}
+
+TableGroup comunicacao_retencao_r2 [color: #7c3aed] {
+  regras_lembrete
+  provedores_mensageria
+  lembretes_enviados
+  pesquisas_nps
+}
+
+TableGroup migracao_cr01_r3 [color: #dc2626] {
+  importacoes_lotes
+  importacoes_erros_linha
+}

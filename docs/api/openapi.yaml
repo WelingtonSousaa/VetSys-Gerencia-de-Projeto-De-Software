@@ -1,0 +1,733 @@
+openapi: 3.0.3
+info:
+  title: VetSys SaaS API
+  version: 3.0.0
+  description: |
+    Contrato formal REST da plataforma **VetSys — Sistema Integrado de Gestão para Clínicas Veterinárias**
+    (TechVet Solutions). Cobre integralmente os endpoints implementados na **Release 1 (MVP)** e os contratos
+    planejados para as **Releases 2, 3 e 4** (Multi-Tenant, RBAC, Fila de Espera, Financeiro, NPS e Internação).
+  contact:
+    name: Welington Paulo de Sousa (TechVet Solutions)
+    email: sousawelington.ws@gmail.com
+
+servers:
+  - url: http://127.0.0.1:8000
+    description: Servidor Local Integrado (Python Flask + SQLite MVP)
+  - url: https://api.vetsys.techvet.com.br
+    description: Produção SaaS (PostgreSQL 16+ Multi-Tenant — R2+)
+
+tags:
+  - name: Health & KPIs (R1-MVP)
+    description: Monitoramento SLA 99,9%, métricas ISO/IEC 25010, EVM e Onboarding (R1)
+  - name: Tutores & Pets (R1-MVP)
+    description: US01 / RF01 — Cadastro 1:N, busca em tempo real e consentimento LGPD
+  - name: Agenda Inteligente (R1-MVP)
+    description: US02 / RF02 — Calendário por cores e bloqueio anti-choque HTTP 409
+  - name: Prontuário PEP & Exames (R1-MVP)
+    description: US03 / EAP 1.4 — Registro clínico enxuto, vacinas e upload seguro de exames
+  - name: Estoque FEFO (R1-MVP)
+    description: US04 / EAP 1.5 — Controle por lote, validade, alertas e movimentações
+  - name: Lembretes 7d/1d & R2 (R1-MVP)
+    description: US05 / RF03 — Disparo idempotente, bloqueio LGPD e fallback E-mail (R2)
+  - name: Migração CR-01 (R1-MVP)
+    description: Controle Integrado de Mudanças — Preview CSV e importação atômica com rollback (R3)
+  - name: Autenticação & Tenant (R2)
+    description: Autenticação JWT/RBAC, contexto de clínica e auditoria LGPD
+  - name: Retenção, Financeiro & Internação (R2-R4)
+    description: Fila de espera, NPS (BSC), faturamento da clínica e internação
+
+paths:
+  /health:
+    get:
+      tags: [Health & KPIs (R1-MVP)]
+      summary: Healthcheck de disponibilidade (RNF01 — 99,9%)
+      responses:
+        '200':
+          description: Serviço operacional e banco conectado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthStatus'
+        '503':
+          description: Serviço degradado (falha de conexão ao banco)
+
+  /api/kpis:
+    get:
+      tags: [Health & KPIs (R1-MVP)]
+      summary: Consolida KPIs operacionais, métricas ISO 25010, EVM e onboarding
+      responses:
+        '200':
+          description: Painel completo de indicadores
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KpisDashboard'
+
+  /api/onboarding/{passo_codigo}:
+    put:
+      tags: [Health & KPIs (R1-MVP)]
+      summary: Atualiza status de um passo do Onboarding Assistido (Mitigação R1)
+      parameters:
+        - name: passo_codigo
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [tutor_pet, agendamento, prontuario]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                concluido:
+                  type: boolean
+      responses:
+        '200':
+          description: Passo atualizado
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/tutores:
+    get:
+      tags: [Tutores & Pets (R1-MVP)]
+      summary: Lista tutores com seus pets (1:N) e suporte a busca unificada
+      parameters:
+        - name: q
+          in: query
+          description: Busca por nome do tutor, telefone, e-mail ou nome do pet
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Lista de tutores com pets vinculados
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Tutor'
+    post:
+      tags: [Tutores & Pets (R1-MVP)]
+      summary: Cadastra novo tutor com registro de consentimento LGPD
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TutorInput'
+      responses:
+        '201':
+          description: Tutor criado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tutor'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /api/tutores/{tutor_id}:
+    put:
+      tags: [Tutores & Pets (R1-MVP)]
+      summary: Atualiza dados cadastrais ou consentimento LGPD do tutor
+      parameters:
+        - name: tutor_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TutorInput'
+      responses:
+        '200':
+          description: Tutor atualizado
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/pets:
+    get:
+      tags: [Tutores & Pets (R1-MVP)]
+      summary: Lista pacientes (pets) com dados resumidos do tutor
+      parameters:
+        - name: tutor_id
+          in: query
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Lista de pets
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Pet'
+    post:
+      tags: [Tutores & Pets (R1-MVP)]
+      summary: Vincula um novo paciente (pet) a um tutor existente (1:N)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PetInput'
+      responses:
+        '201':
+          description: Pet criado e vinculado
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/veterinarios:
+    get:
+      tags: [Agenda Inteligente (R1-MVP)]
+      summary: Lista médicos veterinários ativos
+      responses:
+        '200':
+          description: Corpo clínico ativo
+
+  /api/agendamentos:
+    get:
+      tags: [Agenda Inteligente (R1-MVP)]
+      summary: Lista agendamentos por período e/ou veterinário
+      parameters:
+        - name: data_inicio
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: data_fim
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: veterinario_id
+          in: query
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Lista de agendamentos
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Agendamento'
+    post:
+      tags: [Agenda Inteligente (R1-MVP)]
+      summary: Cria agendamento validando bloqueio de choque de horário (RN01)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgendamentoInput'
+      responses:
+        '201':
+          description: Agendamento criado
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/ScheduleConflict'
+
+  /api/agendamentos/{agendamento_id}:
+    put:
+      tags: [Agenda Inteligente (R1-MVP)]
+      summary: Reagenda ou altera status (ex. cancelado) validando anti-choque
+      parameters:
+        - name: agendamento_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgendamentoUpdateInput'
+      responses:
+        '200':
+          description: Agendamento atualizado
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/ScheduleConflict'
+
+  /api/pets/{pet_id}/prontuarios:
+    get:
+      tags: [Prontuário PEP & Exames (R1-MVP)]
+      summary: Retorna ficha do pet e linha do tempo clínica com exames anexados
+      parameters:
+        - name: pet_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Histórico clínico completo
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [Prontuário PEP & Exames (R1-MVP)]
+      summary: Registra atendimento clínico enxuto (Mitigação R1) + vacina opcional
+      parameters:
+        - name: pet_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProntuarioInput'
+      responses:
+        '201':
+          description: Registro clínico salvo
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /api/prontuarios/{prontuario_id}/exames:
+    post:
+      tags: [Prontuário PEP & Exames (R1-MVP)]
+      summary: Anexa foto ou PDF de exame ao prontuário (máx. 5 MB)
+      parameters:
+        - name: prontuario_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [arquivo]
+              properties:
+                arquivo:
+                  type: string
+                  format: binary
+                descricao:
+                  type: string
+      responses:
+        '201':
+          description: Exame anexado com URL de visualização
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /api/estoque:
+    get:
+      tags: [Estoque FEFO (R1-MVP)]
+      summary: Lista itens ordenados por validade (FEFO) com alertas automáticos
+      responses:
+        '200':
+          description: Lista de estoque e resumo de alertas
+    post:
+      tags: [Estoque FEFO (R1-MVP)]
+      summary: Cadastra novo medicamento ou insumo com lote e validade
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EstoqueInput'
+      responses:
+        '201':
+          description: Item cadastrado
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /api/estoque/{item_id}/movimentacoes:
+    post:
+      tags: [Estoque FEFO (R1-MVP)]
+      summary: Registra entrada ou saída auditada (bloqueando saldo negativo — RN05)
+      parameters:
+        - name: item_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tipo, quantidade]
+              properties:
+                tipo:
+                  type: string
+                  enum: [entrada, saida]
+                quantidade:
+                  type: integer
+                  minimum: 1
+                motivo:
+                  type: string
+      responses:
+        '200':
+          description: Saldo atualizado com novos alertas
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /api/lembretes:
+    get:
+      tags: [Lembretes 7d/1d & R2 (R1-MVP)]
+      summary: Lista fila elegível (7d/1d) e histórico auditável de disparos
+      parameters:
+        - name: data_referencia
+          in: query
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: Fila pendente e histórico
+
+  /api/lembretes/disparar:
+    post:
+      tags: [Lembretes 7d/1d & R2 (R1-MVP)]
+      summary: Dispara lembretes elegíveis com idempotência, LGPD e fallback R2
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                simular_falha_whatsapp:
+                  type: boolean
+                  default: false
+                data_referencia:
+                  type: string
+                  format: date
+      responses:
+        '200':
+          description: Relatório do lote de disparos
+
+  /api/importacao/modelo:
+    get:
+      tags: [Migração CR-01 (R1-MVP)]
+      summary: Faz download do modelo CSV padronizado para CR-01
+      responses:
+        '200':
+          description: Arquivo CSV UTF-8
+          content:
+            text/csv:
+              schema:
+                type: string
+
+  /api/importacao/preview:
+    post:
+      tags: [Migração CR-01 (R1-MVP)]
+      summary: Valida lote CSV linha a linha sem alterar o banco de dados
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [csv_text]
+              properties:
+                csv_text:
+                  type: string
+      responses:
+        '200':
+          description: Relatório de linhas válidas e erros
+
+  /api/importacao/confirmar:
+    post:
+      tags: [Migração CR-01 (R1-MVP)]
+      summary: Executa migração atômica (rollback completo se houver erro — R3)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [csv_text]
+              properties:
+                csv_text:
+                  type: string
+                arquivo_nome:
+                  type: string
+      responses:
+        '201':
+          description: Migração concluída com integridade transacional
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /api/importacao/historico:
+    get:
+      tags: [Migração CR-01 (R1-MVP)]
+      summary: Lista auditoria de lotes importados (CONCLUIDA / ROLLBACK)
+      responses:
+        '200':
+          description: Histórico de migrações CR-01
+
+  # --- Endpoints Planejados para Releases 2 a 4 (Sistema Completo) ---
+  /api/auth/login:
+    post:
+      tags: [Autenticação & Tenant (R2)]
+      summary: "[Planejado R2] Autentica usuário retornando JWT com clinica_id e papel RBAC"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, senha]
+              properties:
+                email:
+                  type: string
+                  format: email
+                senha:
+                  type: string
+                codigo_mfa:
+                  type: string
+      responses:
+        '200':
+          description: Token JWT emitido
+        '401':
+          description: Credenciais inválidas
+
+  /api/fila-espera:
+    get:
+      tags: [Retenção, Financeiro & Internação (R2-R4)]
+      summary: "[Planejado R2] Lista pacientes priorizados na fila de encaixe"
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Lista ordenada por prioridade e chegada
+
+  /api/nps:
+    post:
+      tags: [Retenção, Financeiro & Internação (R2-R4)]
+      summary: "[Planejado R2] Registra avaliação NPS (0–10) vinculada a agendamento concluído"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [agendamento_id, nota]
+              properties:
+                agendamento_id:
+                  type: integer
+                nota:
+                  type: integer
+                  minimum: 0
+                  maximum: 10
+                comentario:
+                  type: string
+      responses:
+        '201':
+          description: Avaliação NPS registrada
+
+  /api/faturas:
+    post:
+      tags: [Retenção, Financeiro & Internação (R2-R4)]
+      summary: "[Planejado R3] Gera fatura de atendimento com itens de serviço/produto"
+      security: [{ bearerAuth: [] }]
+      responses:
+        '201':
+          description: Fatura emitida
+
+  /api/internacoes:
+    post:
+      tags: [Retenção, Financeiro & Internação (R2-R4)]
+      summary: "[Planejado R4] Registra admissão de paciente em leito/baia de internação"
+      security: [{ bearerAuth: [] }]
+      responses:
+        '201':
+          description: Internação iniciada
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  responses:
+    BadRequest:
+      description: Erro de validação de entrada ou regra de negócio
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: Recurso não encontrado
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    ScheduleConflict:
+      description: Choque de horário detectado para o mesmo veterinário/sala (RN01)
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/ErrorResponse'
+              - type: object
+                properties:
+                  code:
+                    type: string
+                    example: SCHEDULE_CONFLICT
+
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+          example: Choque de horário detectado para o veterinário.
+
+    HealthStatus:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+        service:
+          type: string
+        database:
+          type: string
+        latency_ms:
+          type: number
+        uptime_seconds:
+          type: number
+        sla_target:
+          type: string
+          example: 99.9%
+        timestamp:
+          type: string
+
+    TutorInput:
+      type: object
+      required: [nome, telefone, email]
+      properties:
+        nome: { type: string }
+        telefone: { type: string }
+        email: { type: string, format: email }
+        cpf: { type: string }
+        consentimento_lgpd: { type: boolean, default: false }
+
+    Tutor:
+      allOf:
+        - $ref: '#/components/schemas/TutorInput'
+        - type: object
+          properties:
+            id: { type: integer }
+            cpf_mascarado: { type: string, example: "***.456.789-**" }
+            pets:
+              type: array
+              items:
+                $ref: '#/components/schemas/Pet'
+
+    PetInput:
+      type: object
+      required: [tutor_id, nome, especie]
+      properties:
+        tutor_id: { type: integer }
+        nome: { type: string }
+        especie: { type: string }
+        raca: { type: string }
+        idade_anos: { type: number }
+        peso_kg: { type: number }
+        alergias: { type: string }
+
+    Pet:
+      allOf:
+        - $ref: '#/components/schemas/PetInput'
+        - type: object
+          properties:
+            id: { type: integer }
+            tutor_nome: { type: string }
+
+    AgendamentoInput:
+      type: object
+      required: [pet_id, veterinario_id, data_hora_inicio]
+      properties:
+        pet_id: { type: integer }
+        veterinario_id: { type: integer }
+        tipo: { type: string, enum: [consulta, cirurgia, retorno], default: consulta }
+        data_hora_inicio: { type: string, example: "2026-12-10T15:00" }
+        duracao_min: { type: integer, default: 30 }
+        observacoes: { type: string }
+        tempo_cadastro_seg: { type: number, example: 21.5 }
+
+    AgendamentoUpdateInput:
+      type: object
+      properties:
+        veterinario_id: { type: integer }
+        tipo: { type: string, enum: [consulta, cirurgia, retorno] }
+        data_hora_inicio: { type: string }
+        duracao_min: { type: integer }
+        status: { type: string, enum: [agendado, em_atendimento, concluido, cancelado] }
+        observacoes: { type: string }
+
+    Agendamento:
+      allOf:
+        - $ref: '#/components/schemas/AgendamentoInput'
+        - type: object
+          properties:
+            id: { type: integer }
+            status: { type: string }
+            pet_nome: { type: string }
+            tutor_nome: { type: string }
+            veterinario_nome: { type: string }
+
+    ProntuarioInput:
+      type: object
+      required: [veterinario_id, queixa_motivo, conduta_prescricao]
+      properties:
+        veterinario_id: { type: integer }
+        queixa_motivo: { type: string }
+        conduta_prescricao: { type: string }
+        diagnostico: { type: string }
+        peso_consulta_kg: { type: number }
+        vacina_nome: { type: string }
+        vacina_proxima_dose: { type: string, format: date }
+        ficha_legada_ref: { type: string }
+
+    EstoqueInput:
+      type: object
+      required: [nome, lote, data_validade]
+      properties:
+        nome: { type: string }
+        categoria: { type: string }
+        lote: { type: string }
+        quantidade: { type: integer, minimum: 0 }
+        estoque_minimo: { type: integer, minimum: 0 }
+        unidade: { type: string }
+        data_validade: { type: string, format: date }
+
+    KpisDashboard:
+      type: object
+      properties:
+        saude_servico:
+          $ref: '#/components/schemas/HealthStatus'
+        operacao:
+          type: object
+        qualidade_iso25010:
+          type: object
+        estoque:
+          type: object
+        lembretes:
+          type: object
+        evm_referencia_projeto:
+          type: object
+        onboarding:
+          type: object
